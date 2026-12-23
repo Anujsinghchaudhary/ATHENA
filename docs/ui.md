@@ -81,8 +81,10 @@ model dropdown.
 | --- | --- |
 | ![The home screen's model dropdown with a connection's models](screenshots/model-dropdown.png) | ![The Kiro tile and its note](screenshots/connections-kiro-dark.png) |
 
-Theme: light and dark follow the OS setting (switch in the ⋮ menu), indigo accent (#4C5BD4 light, #5B67E8 dark),
-set in `.streamlit/config.toml`; everything else in `src/athena/ui/assets/chat.css` (see the design system below).
+Theme: light and dark follow the OS setting (switch in the ⋮ menu). Streamlit's own widgets (primary buttons,
+links, sliders) use the indigo `primaryColor` set in `.streamlit/config.toml` (#4C5BD4 light, #5B67E8 dark).
+The stylesheet's own indigo in `src/athena/ui/assets/chat.css` starts from #4C5BD4 and mixes in the text color
+(see the design system below), so it lands near #4552BB on light pages and #626FD8 on dark ones.
 
 ## Design system
 
@@ -99,10 +101,13 @@ from `currentColor`, the theme's text color (dark on the light page, light on th
 | --- | --- | --- |
 | `--athena-surface`, `--athena-surface-strong` | 5 % and 9 % of the text color | Bubbles, chips, hover backgrounds |
 | `--athena-border` | 14 % of the text color | Hairlines and card borders |
-| `--athena-primary` | Indigo mixed 86 % with the text color | Action card edge, focus ring, active row, Live marker |
-| `--athena-amber-text` | Amber mixed 72 % with the text color | NEEDS REVIEW label, review card |
+| `--athena-primary` | Indigo mixed 86 % with the text color | Action card edge, focus ring, active row, Working dot (fills and edges) |
+| `--athena-primary-text` | Indigo mixed 60 % with the text color | Small indigo text: New run label, Working caption |
+| `--athena-amber-text` | Deeper amber (#D97706) mixed 62 % with the text color | NEEDS REVIEW label |
 | `--athena-shadow-sm`, `--athena-shadow-md` | Neutral black rgba | Raised composer, cards, sign-in card |
 
+Small text colors are chosen for at least 4.5:1 contrast on both page and sidebar colors. Sidebar group labels use
+the full text color at 72 % opacity rather than Streamlit's already faded caption color.
 Browsers without `color-mix` get the plain rgba fallbacks, which read on both page colors.
 
 **Components.**
@@ -114,12 +119,12 @@ Browsers without `color-mix` get the plain rgba fallbacks, which read on both pa
 | Sidebar | Highlighted New run button, pill search field, small uppercase group labels with letter spacing, rounded rows with a 150 ms hover, the open run as a tinted pill, status icons colored by `format.history_label` (icon plus label text, never color alone), hairline above the account menu |
 | Conversation | 50 rem reading column, 1.6 line height; the user bubble has an asymmetric radius and a soft shadow, the reviewer's decision bubble a violet gavel accent; ATHENA's turns stay on the page background |
 | Action cards | 1 rem radius, hairline border, soft shadow, 3 px indigo leading edge |
-| Run header (`run-header`) | Title bar with a bottom hairline; a pulsing dot and the word **Live** (`run-pulse`) while the run is queued or running |
+| Run header (`run-header`) | Title bar with a bottom hairline; a pulsing dot and the word **Working** (`run-pulse`) while the run is queued or running |
 | Review card (`review-bar`) | Amber tint, orange leading edge, 1.25 rem radius, soft shadow |
 | Sign-in (`sign-in-card`) | Centered card with border and shadow |
 | Chrome | Thin scrollbars, indigo `:focus-visible` outlines, 160 ms color and background transitions |
 
-**Motion.** Chat messages fade and slide in (`athena-fade-in-up`, about 250 ms); the Live dot pulses
+**Motion.** Chat messages fade and slide in (`athena-fade-in-up`, about 250 ms); the Working dot pulses
 (`athena-pulse`). A `@media (prefers-reduced-motion: reduce)` block turns off every animation and transition.
 
 ## Implementation

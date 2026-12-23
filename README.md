@@ -131,7 +131,7 @@ The console is laid out like ChatGPT: each run is a conversation with the agents
   step budget in the row under it. The model dropdown lists the built-in OpenAI and Anthropic models and every
   model of your verified API connections; **Add API** next to it opens the API connections settings. In replay
   mode the pill suggestion "EU checkout payment timeouts" starts the one task the recordings can answer.
-* **A run:** a title bar with the run's status (and a pulsing **Live** marker while it is queued or running), your
+* **A run:** a title bar with the run's status (and a pulsing **Working** marker while it is queued or running), your
   task, then ATHENA's turns (a collapsed list of steps, the specialist's report, and a card with an indigo edge for
   each proposed action with every argument), your decisions, and the final answer. Messages fade in as they
   appear; with the OS setting "reduce motion" nothing animates. When a run needs a decision, an amber review card
@@ -198,7 +198,7 @@ All checks run with the stack up (`docker compose up -d --build --wait`) and use
 
 | Check | Command | What it asserts |
 | --- | --- | --- |
-| Everything | `uv run pytest` | All checks below, the console tests and unit tests (164 tests) |
+| Everything | `uv run pytest` | All checks below, the console tests and unit tests (166 tests) |
 | Crash-resume | `uv run pytest tests/integration/test_crash_resume.py` | A worker is SIGKILLed after `create_ticket` committed and before the checkpoint; after restart the run resumes from the last checkpoint (new checkpoint's parent is the pre-crash one), each tool has exactly one committed execution, `create_ticket` was served from the ledger, no LLM step ran twice |
 | Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; open each from the sidebar and approve one and reject the other with the console's buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth and roles enforced |
 | Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: bad tokens are refused and sign-out works; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; requesters see the review but no Approve / Reject; sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |

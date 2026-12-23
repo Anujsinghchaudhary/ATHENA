@@ -34,10 +34,10 @@ with st.container(horizontal=True, vertical_alignment="center", key="run-header"
     meta = fmt.status_meta(status)
     st.badge(meta.label, icon=meta.icon, color=meta.color)  # type: ignore[arg-type]
     if status in fmt.ACTIVE:
-        # A live indicator: CSS draws a pulsing dot before the caption. Streamlit drops empty containers, so it
-        # carries a word, which also keeps the signal from being color or motion alone.
+        # An activity indicator: CSS draws a pulsing dot before the caption. Streamlit drops empty containers, so
+        # it carries a word, which also keeps the signal from being color or motion alone.
         with st.container(key="run-pulse", horizontal=True, vertical_alignment="center", width="content"):
-            st.caption("Live")
+            st.caption(fmt.ACTIVE_MARKER)
     st.space("stretch")
     with st.popover("Details", icon=":material/info:", key="run-details"):
         st.caption("Provider")

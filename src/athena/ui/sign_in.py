@@ -33,13 +33,13 @@ def render() -> None:
         with st.form("sign_in_form", border=False):
             st.text_input("API token", type="password", key="sign_in_token", placeholder="Paste your token")
             submitted = st.form_submit_button("Continue", type="primary", width="stretch", key="sign-in")
+        if submitted:  # inside the card, directly under Continue
+            problem = session.sign_in(st.session_state.get("sign_in_token") or "")
+            if problem:
+                st.error(problem, icon=":material/error:")
+            else:
+                st.rerun()
         with st.expander("How do I get a token?", icon=":material/key:"):
             st.caption("An administrator issues tokens. Each one is shown once.")
             st.code(TOKEN_COMMAND, language="bash", wrap_lines=True)
             st.caption("Reviewers can approve and reject actions. Requesters can start and view runs.")
-    if submitted:
-        problem = session.sign_in(st.session_state.get("sign_in_token") or "")
-        if problem:
-            st.error(problem, icon=":material/error:")
-        else:
-            st.rerun()

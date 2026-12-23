@@ -94,6 +94,11 @@ def test_every_status_has_a_label_icon_and_color():
         assert meta.label and meta.icon.startswith(":material/") and meta.color != ""
 
 
+def test_active_run_marker_does_not_reuse_an_llm_mode_label():
+    assert fmt.ACTIVE_MARKER == "Working"
+    assert fmt.ACTIVE_MARKER not in {mode.label for mode in fmt.LLM_MODES.values()}
+
+
 def test_preferences_defaults_and_validation():
     assert UserPreferences().model_dump() == {
         "refresh_seconds": 15, "default_view": "all", "page_size": 20, "time_format": "relative",

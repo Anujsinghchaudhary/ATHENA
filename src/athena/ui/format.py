@@ -25,6 +25,8 @@ STATUS: dict[str, Meta] = {
     "failed": Meta("Failed", ":material/error:", "red"),
 }
 ACTIVE = frozenset({"queued", "running"})
+# The word beside the pulse dot in an active run's header. Not "Live", which names an LLM mode (LLM_MODES).
+ACTIVE_MARKER = "Working"
 STOPPED = frozenset({"rejected", "failed"})
 
 # Filters on the Runs page: key -> (label, statuses or None for all)

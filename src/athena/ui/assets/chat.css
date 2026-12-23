@@ -10,13 +10,14 @@
    makes a surface or hairline that is right in both themes. The plain rgba values are the fallback. */
 :root {
   --athena-primary: #4c5bd4;
+  --athena-primary-text: #4c5bd4;
   --athena-primary-tint: rgba(76, 91, 212, 0.12);
   --athena-primary-tint-strong: rgba(76, 91, 212, 0.18);
   --athena-primary-ring: rgba(76, 91, 212, 0.4);
   --athena-amber: #d97706;
   --athena-amber-edge: #f59e0b;
   --athena-amber-tint: rgba(245, 158, 11, 0.07);
-  --athena-amber-text: #d97706;
+  --athena-amber-text: #b45309;
   --athena-gavel: #8b5cf6;
   --athena-surface: rgba(128, 128, 128, 0.08);
   --athena-surface-strong: rgba(128, 128, 128, 0.14);
@@ -26,14 +27,18 @@
 }
 @supports (background: color-mix(in srgb, red 10%, blue)) {
   :root {
-    /* Indigo nudged toward the text color: deeper on light pages, brighter on dark ones. */
+    /* Indigo nudged toward the text color: deeper on light pages, brighter on dark ones. Fills and edges. */
     --athena-primary: color-mix(in srgb, #4c5bd4 86%, currentColor);
+    /* Small indigo text mixes in more of the text color, so it keeps 4.5:1 or better on both page colors
+       (about #38428e on light, #8a93de on dark). */
+    --athena-primary-text: color-mix(in srgb, #4c5bd4 60%, currentColor);
     --athena-primary-tint: color-mix(in srgb, var(--athena-primary) 12%, transparent);
     --athena-primary-tint-strong: color-mix(in srgb, var(--athena-primary) 20%, transparent);
     --athena-primary-ring: color-mix(in srgb, var(--athena-primary) 40%, transparent);
     --athena-amber-tint: color-mix(in srgb, var(--athena-amber-edge) 8%, transparent);
-    /* Amber text nudged toward the text color so it keeps contrast on both page colors. */
-    --athena-amber-text: color-mix(in srgb, #f59e0b 72%, currentColor);
+    /* Amber text: a deeper amber nudged toward the text color, 4.5:1 or better on both sidebar colors
+       (about #91551a on light, #dea25e on dark). */
+    --athena-amber-text: color-mix(in srgb, #d97706 62%, currentColor);
     --athena-surface: color-mix(in srgb, currentColor 5%, transparent);
     --athena-surface-strong: color-mix(in srgb, currentColor 9%, transparent);
     --athena-border: color-mix(in srgb, currentColor 14%, transparent);
@@ -118,7 +123,8 @@ section[data-testid="stSidebar"] .stButton button p > .stMarkdownColoredText:fir
   margin-right: 0.5rem;
 }
 
-/* Group captions (Today, Yesterday, ...) as small uppercase labels. */
+/* Group captions (Today, Yesterday, ...) as small uppercase labels. They take the full text color at 72 %
+   opacity instead of Streamlit's faded caption color, so the 11 px label stays at 4.5:1 or better. */
 section[data-testid="stSidebar"] .stCaption,
 section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
   padding: 0.75rem 0.6rem 0.125rem;
@@ -126,8 +132,10 @@ section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] {
   font-size: 0.6875rem;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  opacity: 0.6;
+  color: inherit;
+  opacity: 0.72;
 }
+section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p { color: inherit; }
 
 /* The "Needs review" section caption is an amber label. */
 section[data-testid="stSidebar"] .st-key-sidebar-review .stCaption,
@@ -144,7 +152,7 @@ section[data-testid="stSidebar"] .st-key-sidebar-new button {
 }
 section[data-testid="stSidebar"] .st-key-sidebar-new button p,
 section[data-testid="stSidebar"] .st-key-sidebar-new button [data-testid="stIconMaterial"] {
-  color: var(--athena-primary);
+  color: var(--athena-primary-text);
 }
 section[data-testid="stSidebar"] .st-key-sidebar-new button:hover { background: var(--athena-primary-tint-strong); }
 
@@ -267,7 +275,9 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
 
 /* A reviewer's decision is a bubble too, tinted with the gavel accent instead of the plain user style. */
 .stChatMessage:has([data-testid="stChatMessageAvatarCustom"] [data-testid="stIconMaterial"]) {
+  background: rgba(139, 92, 246, 0.12);
   background: color-mix(in srgb, var(--athena-gavel) 12%, transparent);
+  border: 1px solid rgba(139, 92, 246, 0.3);
   border: 1px solid color-mix(in srgb, var(--athena-gavel) 30%, transparent);
   border-radius: 1.25rem 1.5rem 0.375rem 1.5rem;
   box-shadow: var(--athena-shadow-sm);
@@ -303,7 +313,8 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
   margin-bottom: 1.25rem;
 }
 
-/* The live indicator next to the status badge while the agents work: a pulsing dot before a "Live" caption. */
+/* The activity indicator next to the status badge while the agents work: a pulsing dot before a "Working"
+   caption. */
 .st-key-run-pulse { gap: 0.4rem; }
 .st-key-run-pulse::before {
   content: "";
@@ -314,15 +325,18 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
   background: var(--athena-primary);
   animation: athena-pulse 1.6s ease-in-out infinite;
 }
+/* The color is set once on the caption container (where currentColor is still the text color); the paragraph
+   inherits it instead of mixing a second time. */
 .st-key-run-pulse [data-testid="stCaptionContainer"],
 .st-key-run-pulse [data-testid="stCaptionContainer"] p {
   opacity: 1;
-  color: var(--athena-primary);
   font-weight: 600;
   font-size: 0.75rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+.st-key-run-pulse [data-testid="stCaptionContainer"] { color: var(--athena-primary-text); }
+.st-key-run-pulse [data-testid="stCaptionContainer"] p { color: inherit; }
 
 /* The review request is unmistakable: an elevated amber card with an orange leading edge. */
 .st-key-review-bar {
