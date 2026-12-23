@@ -169,7 +169,7 @@ All settings are environment variables (`src/athena/config.py`); Compose reads `
 | `ATHENA_OPENAI_MODEL`, `ATHENA_ANTHROPIC_MODEL` | `gpt-6.2-sol`, `claude-sonnet-5-6` | Model snapshots |
 | `ATHENA_MAX_STEPS` | `12` | LLM calls per approval window |
 | `POSTGRES_PASSWORD` | local-development value | Database password |
-| `ATHENA_TASK_TIME_LIMIT_S`, `ATHENA_BROKER_VISIBILITY_TIMEOUT_S` | `960`, `1200` | Celery hard limit; Redis redelivery (must be larger) |
+| `ATHENA_TASK_SOFT_TIME_LIMIT_S`, `ATHENA_TASK_TIME_LIMIT_S`, `ATHENA_BROKER_VISIBILITY_TIMEOUT_S` | `900`, `960`, `1200` | Celery soft and hard limits; Redis redelivery delay (must exceed the hard limit) |
 | `ATHENA_API_PORT`, `ATHENA_UI_PORT`, `ATHENA_PG_PORT`, `ATHENA_JAEGER_PORT` | `8000`, `8501`, `55432`, `16686` | Host ports on 127.0.0.1 |
 | `ATHENA_FAULT_HOLD_AFTER_TOOL` | unset | Test hook for the crash check: pause after this tool commits |
 

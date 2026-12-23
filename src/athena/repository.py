@@ -77,12 +77,6 @@ class Repository:
         with self.pool.connection() as conn:
             conn.execute(f"UPDATE runs SET {assignments}, updated_at = now() WHERE id = %(id)s", params)
 
-    def runs_needing_recovery(self) -> list[dict[str, Any]]:
-        with self.pool.connection() as conn:
-            return conn.execute(
-                "SELECT id, status FROM runs WHERE status IN ('queued', 'running') ORDER BY created_at"
-            ).fetchall()
-
     # Decisions ------------------------------------------------------------------------------------------
     def record_decision(
         self, *, run_id: str, escalation_id: str, decision: str, reviewer: str, comment: str

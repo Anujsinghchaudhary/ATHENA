@@ -133,21 +133,3 @@ class ChromaMemory:
             self._timeout_s,
             "memory upsert",
         )
-
-    def forget_run(self, run_id: str) -> None:
-        _with_timeout(lambda: self._collection(MEMORY_COLLECTION).delete(ids=[run_id]), self._timeout_s, "delete")
-
-    def get_memory(self, run_id: str) -> dict[str, Any] | None:
-        result = _with_timeout(
-            lambda: self._collection(MEMORY_COLLECTION).get(ids=[run_id]), self._timeout_s, "memory get"
-        )
-        if not result["ids"]:
-            return None
-        return {"id": result["ids"][0], "document": result["documents"][0], "metadata": result["metadatas"][0]}
-
-    def heartbeat(self) -> bool:
-        try:
-            _with_timeout(lambda: self._collection(KNOWLEDGE_COLLECTION), 5.0, "heartbeat")
-            return True
-        except TransientToolError:
-            return False
