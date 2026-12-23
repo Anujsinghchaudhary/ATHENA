@@ -30,6 +30,7 @@ TYPICAL_LLM_CALLS = 7  # LLM calls in the recorded incident scenario (tests/supp
 SPECIALISTS = ("researcher", "operator")
 TASK_LIMIT = 300  # characters of task text kept per node before wrapping
 FINALIZE_TASK = "Writing the final answer"
+FINALIZED_TASK = "Wrote the final answer"
 
 # key -> (label, Streamlit icon, what the node does; shown until it gets a task of its own)
 NODES: dict[str, tuple[str, str, str]] = {
@@ -50,6 +51,7 @@ class MapNode:
     icon: str
     state: str = "idle"  # idle | active | done | waiting | failed
     task: str = ""
+    tag: str = ""  # overrides the state's word in the corner, e.g. "Proposed" for tool calls that have not run
 
 
 @dataclass(frozen=True)
@@ -90,6 +92,7 @@ class _Progress:
     stopped_at: str | None = None
     review_kind: str | None = None
     review_agent: str | None = None
+    proposed: bool = False  # the latest tool calls have no result yet (for example, waiting for approval)
 
 
 def _activate(p: _Progress, key: str, task: str | None = None, via: str | None = None) -> _Progress:
@@ -124,8 +127,12 @@ def _on_llm_call(p: _Progress, event: dict[str, Any]) -> _Progress:
         return p  # never echo an agent name ATHENA did not write
     if calls:
         labels = ", ".join(dict.fromkeys(fmt.tool_meta(str(c.get("name", ""))).label for c in calls))
-        return _activate(p, "tools", labels, via=agent)
+        return replace(_activate(p, "tools", labels, via=agent), proposed=True)
     return _activate(p, "supervisor")  # a report goes back to the supervisor
+
+
+def _on_tool_result(p: _Progress, _event: dict[str, Any]) -> _Progress:
+    return replace(_activate(p, p.via or "supervisor"), proposed=False)
 
 
 def _on_approval_requested(p: _Progress, event: dict[str, Any]) -> _Progress:
@@ -156,14 +163,16 @@ def _on_started(p: _Progress, _event: dict[str, Any]) -> _Progress:
 def _finished(outcome: str) -> Callable[[_Progress, dict[str, Any]], _Progress]:
     def handle(p: _Progress, _event: dict[str, Any]) -> _Progress:
         stopped_at = None if outcome == "completed" else p.active
-        return replace(p, outcome=outcome, stopped_at=stopped_at, active=None, waiting=False)
+        done = outcome == "completed" and "finalize" in p.visited
+        tasks = {**p.tasks, "finalize": FINALIZED_TASK} if done else p.tasks
+        return replace(p, outcome=outcome, stopped_at=stopped_at, active=None, waiting=False, tasks=tasks)
     return handle
 
 
 _HANDLERS: dict[str, Callable[[_Progress, dict[str, Any]], _Progress]] = {
     "run_started": _on_started,
     "llm_call": _on_llm_call,
-    "tool_result": lambda p, _e: _activate(p, p.via or "supervisor"),
+    "tool_result": _on_tool_result,
     "approval_requested": _on_approval_requested,
     "approval_decided": _on_approval_decided,
     "invalid_turn": _on_invalid_turn,
@@ -195,15 +204,18 @@ def _reconcile(p: _Progress, detail: dict[str, Any]) -> _Progress:
 
 def _node(key: str, p: _Progress) -> MapNode:
     label, icon, hint = NODES[key]
+    tag = ""
     if key == "task":
         state = "done" if p.outcome == "completed" else "idle"
     elif key == p.active:
         state = "waiting" if p.waiting else "active"
     elif key == p.stopped_at:
         state = "failed"
+    elif key == "tools" and p.proposed:  # proposed calls that have not run: never shown as done
+        state, tag = "idle", "Not run" if p.outcome else "Proposed"
     else:
         state = "done" if key in p.visited else "idle"
-    return MapNode(key, label, icon, state, p.tasks.get(key) or hint)
+    return MapNode(key, label, icon, state, p.tasks.get(key) or hint, tag)
 
 
 def _headline(p: _Progress, status: str, active: MapNode | None) -> str:
@@ -267,7 +279,9 @@ def _remaining_calls(calls: int, step_count: int | None, max_steps: int | None) 
     expected = max(TYPICAL_LLM_CALLS - calls, 1)
     if not max_steps or max_steps <= 0:
         return expected
-    used = calls if step_count is None else step_count
+    # runs.step_count is written only when the run pauses or finishes, so it lags while the run works; every step
+    # (invalid turns included) logs one llm_call, so the event count is the live value when it is higher.
+    used = max(step_count or 0, calls)
     window_left = max_steps - used % max_steps  # each step_limit approval grants another max_steps
     return max(min(expected, window_left), 1)
 
@@ -300,7 +314,8 @@ def estimate_eta(events: list[dict[str, Any]], status: str, step_count: int | No
                    f"About {_calls_text(remaining)}, roughly {_span(remaining * pace)}, after approval", remaining)
     since_last = (now - timeline[-1][0]).total_seconds() if timeline else 0.0
     seconds = max(round(remaining * pace - min(max(since_last, 0.0), pace)), 1)
-    basis = (f"{calls} of about {TYPICAL_LLM_CALLS} LLM calls done, {_span(pace)} per call so far" if measured
+    done = f"{calls} of about {TYPICAL_LLM_CALLS}" if calls < TYPICAL_LLM_CALLS else str(calls)
+    basis = (f"{done} LLM calls done, {_span(pace)} per call so far" if measured
              else f"No LLM call yet; assuming {DEFAULT_SECONDS_PER_STEP} s per call")
     return Eta(seconds, now + timedelta(seconds=seconds), f"About {_span(seconds)} left", basis, remaining)
 
@@ -354,7 +369,7 @@ def _node_svg(node: MapNode) -> str:
         f'<tspan x="{x + 12}" dy="{0 if i == 0 else 14}">{html.escape(line)}</tspan>'
         for i, line in enumerate(_lines(node.task))
     )
-    tag = TAGS.get(node.state, "")
+    tag = node.tag or TAGS.get(node.state, "")
     return (
         f'<g class="mm-node{root} mm-{node.state}" data-node="{node.key}">'
         f'<rect class="mm-halo" x="{x - 3}" y="{y - 3}" width="{NODE_W + 6}" height="{NODE_H + 6}" rx="15" ry="15"/>'

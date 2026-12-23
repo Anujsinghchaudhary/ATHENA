@@ -113,6 +113,10 @@ def test_agent_map_shows_who_works_and_when_the_run_should_finish(fresh_reviewer
         maps = agent_maps(at)
         assert len(maps) == 1
         assert 'class="mm-node mm-waiting" data-node="human_review"' in maps[0]
+        # The proposed actions have not run, so Tools is not done.
+        tools = maps[0].split('data-node="tools"')[1].split("</g>")[0]
+        assert 'class="mm-node mm-idle" data-node="tools"' in maps[0]
+        assert ">Proposed</text>" in tools and "Done" not in tools
         for label in ("Supervisor", "Researcher", "Operator", "Tools", "Human review", "Finalize"):
             assert f">{label}</text>" in maps[0]
         assert any(t.value == "Waiting for Human review: Actions need approval" for t in at.text)

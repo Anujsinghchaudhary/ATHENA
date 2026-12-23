@@ -2,7 +2,8 @@
 
 While the run is active the panel is a fragment that re-fetches GET /runs/{id} every ``MAP_REFRESH_SECONDS``,
 independent of the user's auto-refresh preference, and reruns the whole page once the run stops working (review,
-done, failed) so the review bar or the final answer appears and polling ends. The SVG comes from
+done, failed) so the review bar or the final answer appears and polling ends. A refresh that fails with 401, 403
+or 404 also reruns the page, which handles the error, so the poll never runs on forever. The SVG comes from
 ``mindmap.render_svg``, which escapes all text, and is shown as an image in the viewer's light or dark theme; the
 status line repeats it as plain text with ``st.text``.
 """
@@ -16,11 +17,12 @@ import streamlit as st
 
 from athena.ui import format as fmt
 from athena.ui import mindmap, session
-from athena.ui.client import ApiError
+from athena.ui.client import ApiError, ApiUnavailable
 from athena.ui.components import timezone
 
 MAP_REFRESH_SECONDS = 2
 _LAST = "agent_map_last"  # the last run detail the map fetched, kept for when the API is briefly unreachable
+_FATAL = (401, 403, 404)  # the session ended, access was lost or the run is gone: polling again cannot help
 
 
 def panel(run_id: str, detail: dict[str, Any]) -> None:
@@ -30,21 +32,35 @@ def panel(run_id: str, detail: dict[str, Any]) -> None:
         _draw(detail)
 
 
+def refresh_note(exc: ApiError) -> str | None:
+    """The note under a map whose refresh failed, or None when the page itself has to handle the error."""
+    if exc.status in _FATAL:
+        return None
+    if isinstance(exc, ApiUnavailable):
+        return "Could not refresh the map: the API is unreachable. Showing the last update."
+    return f"Could not refresh the map (HTTP {exc.status}). Showing the last update."
+
+
 def _live(run_id: str, detail: dict[str, Any]) -> None:
     latest, problem = _fetch(run_id, detail)
-    if latest.get("status") not in fmt.ACTIVE:
-        st.rerun()  # the run paused or finished: show the full page and stop polling
+    if latest is None or latest.get("status") not in fmt.ACTIVE:
+        # The run paused or finished, or the refresh hit a fatal error: rerun the whole page, which shows the
+        # review bar, the final answer or the error (a 401 signs the user out), and stops polling.
+        st.rerun()
     _draw(latest, problem)
 
 
-def _fetch(run_id: str, detail: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+def _fetch(run_id: str, detail: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
     try:
         with session.api() as client:
             latest = client.run(run_id)
     except ApiError as exc:
+        note = refresh_note(exc)
+        if note is None:
+            return None, None
         cached = st.session_state.get(_LAST)
         last = cached if cached and cached.get("id") == detail.get("id") else detail
-        return last, f"Could not refresh the map (HTTP {exc.status}). Showing the last update."
+        return last, note
     st.session_state[_LAST] = latest
     return latest, None
 

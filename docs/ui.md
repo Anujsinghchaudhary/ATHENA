@@ -35,7 +35,7 @@ map**. The map is closed by default.
 
 The map is a mind map of the run with the task at the root, then Supervisor, which branches to Researcher, Operator,
 Human review and Finalize. Researcher and Operator branch to Tools. Every node shows its name, its state in words
-(Working, ✓ Done, Waiting, Stopped) and up to two lines of what it is doing:
+(Working, ✓ Done, Waiting, Stopped, and Proposed or Not run for tool calls) and up to two lines of what it is doing:
 
 | Node | Its task while it works |
 | --- | --- |
@@ -43,11 +43,13 @@ Human review and Finalize. Researcher and Operator branch to Tools. Every node s
 | Researcher, Operator | The supervisor's delegate instructions |
 | Tools | The labels of the tools being called (an unknown tool reads "Unknown tool") |
 | Human review | The fixed label of the escalation kind, never the model's reason |
-| Finalize | Writing the final answer |
+| Finalize | Writing the final answer (Wrote the final answer once the run completes) |
 
 The node that is working now glows: a halo behind it pulses, its label pulses, and a dash moves along the edge
 into it. While the run waits for a reviewer the Human review node and its edge are orange. Finished nodes are
-marked done; when a run is rejected or fails, the node that was working is marked stopped. With
+marked done; when a run is rejected or fails, the node that was working is marked stopped. Tools is marked done
+only once a tool result arrives: actions waiting for approval are marked Proposed and, if the run is rejected or
+fails before they run, Not run. With
 `prefers-reduced-motion` the animation stops and a static halo remains. Under the map a plain-text line says who
 is working on what (for example "Researcher is working: ..." or "Waiting for Human review: Actions need
 approval"), so the state is never shown by color alone.
@@ -59,16 +61,25 @@ around 14:32". It is a heuristic, not a promise:
    without the time spent waiting for a review. Before the first LLM call the pace is 8 s
    (`DEFAULT_SECONDS_PER_STEP`).
 2. Remaining calls are the 7 calls of the recorded scenario (`TYPICAL_LLM_CALLS`) minus the calls made so far, at
-   least 1, and never more than the steps left in the current approval window (`max_steps`).
+   least 1, and never more than the steps left in the current approval window (`max_steps`). The steps used are
+   the larger of the run's `step_count` and its `llm_call` events, because the worker writes `step_count` only
+   when the run pauses or finishes.
 3. The estimate is remaining calls times pace, less the time since the last event (at most one call's worth), and
-   at least 1 s. The caption also shows how many calls are done and the pace so far.
+   at least 1 s. The caption also shows how many calls are done and the pace so far ("3 of about 7 LLM calls
+   done", or "9 LLM calls done" once a run goes past 7).
 
 A paused run reads "Paused for review" with the calls expected after approval, a completed run "Finished in" its
 duration, and a rejected or failed run "Stopped" or "Failed".
 
 **Live updates.** While the run is queued or running, the map refreshes itself every 2 seconds
 (`st.fragment(run_every=2)`), independent of the auto-refresh preference, and stops once the run pauses or
-ends. If a refresh fails, the last map stays with a short note.
+ends. If a refresh fails, the last map stays with a short note ("the API is unreachable", or the HTTP status). An
+expired session (401), lost access (403) or a removed run (404) stops the polling instead: the whole page reloads
+and shows the error, and a 401 signs you out.
+
+**Limit.** `GET /runs/{id}` returns the first 200 audit events of a run. A very long run (roughly 60 or more LLM
+steps across several reviews) goes past that, and from then on the map's active node and pace stop advancing
+while the status still reads running. The conversation view has the same limit.
 
 **How it is drawn.** `mindmap.build_map` derives the map from `GET /runs/{id}` (status, audit events, pending
 escalation, step count and budget); no API change was needed. `mindmap.render_svg` draws a self-contained SVG.

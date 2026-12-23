@@ -140,6 +140,30 @@ def test_awaiting_approval_waits_for_human_review_with_a_fixed_label():
     assert REASON not in mindmap.render_svg(agent_map)  # model-written reason never shown
 
 
+def test_proposed_actions_are_not_done_while_waiting_for_review():
+    agent_map = build("approval_requested", "awaiting_approval")
+    tools = agent_map.node("tools")
+    assert (tools.state, tools.tag, tools.task) == ("idle", "Proposed", "Create ticket, Send notification")
+    svg = mindmap.render_svg(agent_map)
+    assert 'class="mm-node mm-idle" data-node="tools"' in svg
+    assert ">Proposed</text>" in svg and "✓ Done" not in svg.split('data-node="tools"')[1].split("</g>")[0]
+
+
+def test_tools_are_done_once_the_approved_actions_ran():
+    agent_map = build("ticket")
+    assert agent_map.active_key == "operator"
+    tools = agent_map.node("tools")
+    assert (tools.state, tools.tag, tools.task) == ("done", "", "Create ticket, Send notification")
+
+
+def test_rejected_actions_are_shown_as_not_run():
+    events = [*SCENARIO[: AFTER["approval_requested"]],
+              ev(60, "approval_decided", "reviewer:bob", decision="reject", kind="tool_approval"),
+              ev(61, "decision_applied", decision="reject"), ev(62, "run_rejected", final_answer=None)]
+    tools = mindmap.build_map(detail(events, "rejected"), T0 + timedelta(seconds=63)).node("tools")
+    assert (tools.state, tools.tag, tools.task) == ("idle", "Not run", "Create ticket, Send notification")
+
+
 def test_awaiting_approval_without_the_event_uses_the_pending_escalation():
     run, now = at("operator_calls", "awaiting_approval", pending={"id": "e", "kind": "step_limit", "agent": "operator"})
     agent_map = mindmap.build_map(run, now)
@@ -173,6 +197,7 @@ def test_a_completed_run_marks_every_visited_node_done():
     assert {k: s for k, s in states(agent_map).items() if k != "task"} == dict.fromkeys(
         ["supervisor", "researcher", "operator", "tools", "human_review", "finalize"], "done")
     assert agent_map.headline.startswith("Completed")
+    assert agent_map.node("finalize").task == "Wrote the final answer"
 
 
 def test_a_rejected_run_stops_at_human_review():
@@ -243,6 +268,20 @@ def test_eta_never_expects_more_calls_than_the_step_budget_allows():
 def test_eta_after_a_step_limit_approval_counts_the_new_window():
     agent_map = build("delegate_researcher", step_count=12, max_steps=12)
     assert agent_map.eta.remaining_calls == mindmap.TYPICAL_LLM_CALLS - 1
+
+
+def test_eta_counts_the_live_calls_when_step_count_lags():
+    # The runner writes runs.step_count only when the run pauses or finishes, so it reads 0 while the run works.
+    agent_map = build("delegate_operator", step_count=0, max_steps=3)  # 4 calls made: 1 step left in the window
+    assert agent_map.eta.remaining_calls == 2
+
+
+def test_eta_basis_after_more_calls_than_the_typical_run():
+    events = [*SCENARIO[:2], *(llm(2 + 2 * i, "supervisor") for i in range(9))]
+    eta = mindmap.build_map(detail(events, "running", max_steps=20), T0 + timedelta(seconds=20)).eta
+    assert eta.remaining_calls == 1
+    assert eta.basis.startswith("9 LLM calls done, ")
+    assert "of about" not in eta.basis
 
 
 def test_eta_is_paused_while_waiting_for_review():
