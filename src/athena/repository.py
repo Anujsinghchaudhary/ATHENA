@@ -202,3 +202,21 @@ class Repository:
                 "SELECT username, role FROM api_tokens WHERE token_hash = %s AND revoked_at IS NULL",
                 (self.hash_token(token),),
             ).fetchone()
+
+    # Console preferences ---------------------------------------------------------------------------------
+    def get_preferences(self, username: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                "SELECT preferences FROM user_preferences WHERE username = %s", (username,)
+            ).fetchone()
+            return row["preferences"] if row else None
+
+    def save_preferences(self, username: str, preferences: dict[str, Any]) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO user_preferences (username, preferences) VALUES (%s, %s)
+                ON CONFLICT (username) DO UPDATE SET preferences = EXCLUDED.preferences, updated_at = now()
+                """,
+                (username, Jsonb(preferences)),
+            )

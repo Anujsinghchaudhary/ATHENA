@@ -1,0 +1,53 @@
+/* ATHENA console: chat layout refinements. Colors come from the theme in .streamlit/config.toml. */
+
+/* Conversation column: comfortable reading width, like a chat app. */
+.stMainBlockContainer { max-width: 50rem; }
+
+/* Sidebar history: compact, left-aligned, single-line items like a chat history list. */
+section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] { gap: 0.125rem; }
+section[data-testid="stSidebar"] .stButton button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  font-weight: 400;
+  min-height: 2.125rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 0.5rem;
+}
+section[data-testid="stSidebar"] .stButton button > div,
+section[data-testid="stSidebar"] .stButton button > div > span {
+  justify-content: flex-start;
+  min-width: 0;
+}
+section[data-testid="stSidebar"] .stButton button p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+section[data-testid="stSidebar"] .stButton button:hover { background: rgba(128, 128, 128, 0.12); }
+section[data-testid="stSidebar"] .stCaption { padding: 0.75rem 0.6rem 0.125rem; font-weight: 600; }
+section[data-testid="stSidebar"] .st-key-sidebar-new button { font-weight: 600; }
+section[data-testid="stSidebar"] .st-key-history_search { margin: 0.25rem 0 0.5rem; }
+
+/* The user's message: a right-aligned bubble without an avatar, like ChatGPT. */
+.stChatMessage:has([data-testid="stChatMessageAvatarUser"]),
+.stChatMessage:has([data-testid="stChatMessageAvatarCustom"] [data-testid="stIconMaterial"]) {
+  background: var(--st-secondary-background-color, rgba(128, 128, 128, 0.08));
+  border-radius: 1.5rem;
+  max-width: 80%;
+  margin-left: auto;
+  padding: 0.75rem 1.1rem;
+}
+.stChatMessage [data-testid="stChatMessageAvatarUser"] { display: none; }
+/* Assistant turns sit on the page background. */
+.stChatMessage:has([data-testid="stChatMessageAvatarCustom"] img) { background: transparent; padding-left: 0; }
+
+/* The composer on the home page: rounded, raised. */
+.st-key-home-hero [data-testid="stChatInput"] {
+  border-radius: 1.5rem;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.06);
+}
+
+/* Header row and the review bar. */
+.st-key-run-header { padding-bottom: 0.25rem; }
+.st-key-review-bar { border-radius: 1.25rem; }

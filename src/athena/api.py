@@ -23,11 +23,12 @@ from fastapi import (
     Response,
     status,
 )
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from athena.config import ProviderName, Settings, get_settings
 from athena.db import create_pool
 from athena.logging_setup import configure_logging
+from athena.preferences import UserPreferences
 from athena.queue import enqueue_advance, make_celery
 from athena.repository import RUN_STATUSES, DecisionConflict, Repository
 from athena.runner import provider_model
@@ -91,6 +92,8 @@ class RunCreate(BaseModel):
 
     task: str = Field(min_length=1, max_length=4000)
     provider: ProviderName | None = None
+    # LLM calls allowed before the run asks a reviewer for more; at most the server's ATHENA_MAX_STEPS.
+    max_steps: int | None = Field(default=None, ge=2, le=100)
 
 
 class DecisionIn(BaseModel):
@@ -118,7 +121,8 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
         "updated_at": run["updated_at"].isoformat(),
         "pending_escalation": (
             {"id": escalation["id"], "kind": escalation["kind"], "agent": escalation["agent"],
-             "reason": escalation["reason"]}
+             "reason": escalation["reason"], "created_at": escalation.get("created_at"),
+             "actions": [call["name"] for call in escalation.get("tool_calls", [])]}
             if escalation else None
         ),
     }
@@ -133,8 +137,48 @@ def healthz(request: Request) -> dict[str, Any]:
 
 
 @app.get("/me")
-def me(user: Annotated[User, Depends(current_user)]) -> dict[str, str]:
-    return {"username": user.username, "role": user.role}
+def me(request: Request, user: Annotated[User, Depends(current_user)]) -> dict[str, Any]:
+    stored = state(request).repo.get_preferences(user.username) or {}
+    try:
+        preferences = UserPreferences.model_validate(stored)
+    except ValidationError:  # saved by an older version with different options
+        preferences = UserPreferences()
+    return {
+        "username": user.username,
+        "role": user.role,
+        "can_review": user.role == "reviewer",
+        "preferences": preferences.model_dump(),
+    }
+
+
+@app.put("/me/preferences")
+def save_preferences(
+    body: UserPreferences, request: Request, user: Annotated[User, Depends(current_user)]
+) -> dict[str, Any]:
+    preferences = body.model_dump()
+    state(request).repo.save_preferences(user.username, preferences)
+    return preferences
+
+
+@app.get("/config")
+def server_config(request: Request, user: Annotated[User, Depends(current_user)]) -> dict[str, Any]:
+    """Non-secret server configuration. Reports whether a provider key is set, never the key."""
+    settings = state(request).settings
+
+    def key_set(secret: Any) -> bool:
+        return secret is not None and bool(secret.get_secret_value())
+
+    return {
+        "version": app.version,
+        "llm_mode": settings.llm_mode,
+        "default_provider": settings.default_provider,
+        "providers": {
+            "openai": {"model": settings.openai_model, "key_configured": key_set(settings.openai_api_key)},
+            "anthropic": {"model": settings.anthropic_model, "key_configured": key_set(settings.anthropic_api_key)},
+        },
+        "max_steps": settings.max_steps,
+        "max_task_chars": settings.max_task_chars,
+    }
 
 
 @app.post("/runs", status_code=status.HTTP_201_CREATED)
@@ -148,12 +192,16 @@ def create_run(
     st = state(request)
     if len(body.task) > st.settings.max_task_chars:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"task exceeds {st.settings.max_task_chars} chars")
+    if body.max_steps is not None and body.max_steps > st.settings.max_steps:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, f"max_steps cannot exceed the server limit of {st.settings.max_steps}"
+        )
     provider: ProviderName = body.provider or st.settings.default_provider
     run, created = st.repo.create_run(
         task=body.task,
         provider=provider,
         model=provider_model(st.settings, provider),
-        max_steps=st.settings.max_steps,
+        max_steps=body.max_steps or st.settings.max_steps,
         created_by=user.username,
         idempotency_key=f"{user.username}:{idempotency_key}" if idempotency_key else None,
     )

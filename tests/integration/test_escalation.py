@@ -16,22 +16,31 @@ UI_SCRIPT = REPO_ROOT / "src" / "athena" / "ui" / "app.py"
 
 
 def decide_in_ui(token: str, run_id: str, decision: str, comment: str) -> AppTest:
+    """Sign in, open the run from the sidebar history, and decide it with the confirmation dialog."""
     os.environ["ATHENA_API_URL"] = stack.api_url()
     at = AppTest.from_file(str(UI_SCRIPT), default_timeout=30)
     at.run()
-    at.text_input(key="token").input(token).run()
+    at.text_input(key="sign_in_token").input(token)
+    at.button(key="sign-in").click().run()
     assert not at.exception, at.exception
-    # The console lists the paused run and shows its pending escalation with the proposed calls.
-    assert any("Paused for approval" in s.value for s in at.subheader)
-    at.selectbox(key="run_select").select(run_id).run()
-    assert any(s.value == "Pending escalation" for s in at.subheader)
-    shown_calls = "\n".join(c.value for c in at.code)
-    assert '"tool": "create_ticket"' in shown_calls and '"tool": "send_notification"' in shown_calls
-    at.text_area(key="comment").input(comment).run()
-    at.button(key=decision).click().run()
+    # The sidebar lists runs waiting for review, then the history by day.
+    assert any(c.value.endswith(tuple(f"Needs review · {n}" for n in range(1, 500))) for c in at.sidebar.caption)
+    at.button(key=f"hist-{run_id}").click().run()
+    assert at.query_params.get("id") == run_id
+    # The conversation shows every proposed action with its arguments above the review bar.
+    shown = [m.value for m in at.markdown]
+    assert any("Review required" in m for m in shown)
+    assert any("Create ticket" in m for m in shown) and any("Send notification" in m for m in shown)
+    assert any(t.value == "incidents" for t in at.text)  # the notification's channel argument
+    at.text_area(key="comment").input(comment)
+    at.button(key=decision).click().run()  # opens the confirmation dialog (default preference)
+    assert any(b.key == "confirm-decision" for b in at.button)
+    at.button(key="confirm-decision").click().run()
     assert not at.exception, at.exception
-    assert at.success, [e.value for e in at.error]
-    assert at.success[0].value.lower().startswith(decision)
+    expected = "Approved." if decision == "approve" else "Rejected."
+    assert any(t.value.startswith(expected) for t in at.toast), [t.value for t in at.toast]
+    # The decision now appears in the conversation as the reviewer's message.
+    assert any(m.name == "user" for m in at.chat_message[1:])
     return at
 
 

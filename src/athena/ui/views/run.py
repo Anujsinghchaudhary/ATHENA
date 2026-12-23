@@ -1,0 +1,156 @@
+"""One run as a conversation: the task, the agents' turns, review requests and decisions, the final answer."""
+
+import json
+
+import streamlit as st
+
+from athena.ui import chat, session
+from athena.ui import format as fmt
+from athena.ui.client import ApiError
+from athena.ui.components import when
+
+prefs = session.prefs()
+session.show_flash()
+run_id = st.query_params.get("id", "")
+
+try:
+    with session.api() as api:
+        runs = api.runs(limit=500)
+        detail = api.run(run_id) if run_id else None
+except ApiError as exc:
+    session.handle_api_error(exc)
+    st.stop()
+
+chat.sidebar(runs, current_id=run_id or None)
+if detail is None:
+    chat.new_chat()
+
+status = detail["status"]
+escalation = detail.get("pending_escalation") if status == "awaiting_approval" else None
+
+# Header: title, status, details -------------------------------------------------------------------------
+with st.container(horizontal=True, vertical_alignment="center", key="run-header"):
+    st.markdown(f"**{fmt.status_meta(status).icon} Run {fmt.short_id(detail['id'])}**", width="content")
+    meta = fmt.status_meta(status)
+    st.badge(meta.label, icon=meta.icon, color=meta.color)  # type: ignore[arg-type]
+    st.space("stretch")
+    with st.popover("Details", icon=":material/info:", key="run-details"):
+        st.caption("Provider")
+        st.text(f"{fmt.PROVIDERS.get(detail['provider'], detail['provider'])} · {detail['model']}")
+        st.caption("Progress")
+        st.progress(min(detail["step_count"] / max(detail["max_steps"], 1), 1.0),
+                    text=f"{detail['step_count']} of {detail['max_steps']} LLM steps per approval")
+        st.caption("Requested by")
+        st.text(detail["created_by"])
+        st.caption("Tool calls")
+        if detail["tool_executions"]:
+            st.dataframe(
+                [{"Tool": fmt.tool_meta(t["tool_name"]).label, "Arguments": json.dumps(t["arguments"]),
+                  "Runs": t["executions"], "Reused": t["replays"]} for t in detail["tool_executions"]],
+                hide_index=True,
+            )
+        else:
+            st.text("None yet")
+        with st.expander("Raw audit events", icon=":material/data_object:"):
+            st.json(detail["events"], expanded=False)
+    st.button("Refresh", key="refresh", icon=":material/refresh:", type="tertiary")
+
+# Conversation --------------------------------------------------------------------------------------------
+chat.user_message(detail["task"], caption=f"{detail['created_by']} · {when(detail['created_at'], prefs)}")
+turns = fmt.conversation(detail["events"])
+for index, turn in enumerate(turns):
+    if turn["role"] == "user":
+        chat.decision_message(turn, prefs)
+        continue
+    last = index == len(turns) - 1
+    if not turn["events"] and not turn.get("escalation") and not (last and status in fmt.ACTIVE):
+        continue
+    chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE)
+if status in ("completed", "rejected", "failed"):
+    chat.final_message(detail)
+
+
+# Review --------------------------------------------------------------------------------------------------
+def submit(decision: str) -> None:
+    comment = st.session_state.get("comment", "")
+    try:
+        with session.api() as client:
+            client.decide(run_id, escalation["id"], decision, comment)
+    except ApiError as exc:
+        st.session_state["decision_problem"] = (
+            "This review was already decided, or the run moved on." if exc.status == 409
+            else f"The decision was not recorded (HTTP {exc.status})."
+        )
+        return
+    st.session_state.pop("comment", None)
+    session.flash("Approved. The run continues." if decision == "approve" else "Rejected. The run stops.",
+                  ":material/check_circle:" if decision == "approve" else ":material/block:")
+
+
+@st.dialog("Confirm your decision")
+def confirm(decision: str) -> None:
+    calls = escalation.get("tool_calls", [])
+    if decision == "approve" and calls:
+        st.markdown(f"**Approve and run {len(calls)} action{'s' if len(calls) != 1 else ''}:**")
+        for call in calls:
+            meta = fmt.tool_meta(call["name"])
+            st.markdown(f"{meta.icon} {meta.label}")
+    elif decision == "approve":
+        st.markdown("**Approve.** The run continues.")
+    else:
+        st.markdown("**Reject and stop the run.** Nothing proposed will run.")
+    with st.container(horizontal=True, horizontal_alignment="right"):
+        if st.button("Cancel", key="confirm-cancel"):
+            st.rerun()
+        if st.button("Approve" if decision == "approve" else "Reject", key="confirm-decision", type="primary"):
+            submit(decision)
+            st.rerun()
+
+
+if escalation:
+    problem = st.session_state.pop("decision_problem", None)
+    if problem:
+        st.error(problem, icon=":material/error:")
+    with st.container(border=True, key="review-bar"):
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.markdown("**:material/gavel: Review required**", width="content")
+            st.caption(f"{fmt.ESCALATIONS.get(escalation['kind'], 'Review')} · waiting "
+                       f"{fmt.age(escalation.get('created_at'))}", width="content")
+        context = escalation.get("context") or {}
+        with st.expander("What the agent saw", icon=":material/visibility:"):
+            if context.get("instructions"):
+                st.caption("Instructions from the supervisor")
+                st.text(context["instructions"])
+            for item in context.get("untrusted_context") or []:
+                st.caption("Report or tool result (untrusted data)")
+                st.code(item, language="json", wrap_lines=True)
+        if session.can_review():
+            st.text_area("Comment", key="comment", max_chars=2000, height=68, label_visibility="collapsed",
+                         placeholder="Add a comment for the audit log (optional)")
+            with st.container(horizontal=True, gap="small"):
+                if prefs.confirm_decisions:
+                    if st.button("Approve", key="approve", type="primary", icon=":material/check:"):
+                        confirm("approve")
+                    if st.button("Reject", key="reject", icon=":material/close:"):
+                        confirm("reject")
+                else:
+                    st.button("Approve", key="approve", type="primary", icon=":material/check:",
+                              on_click=submit, args=("approve",))
+                    st.button("Reject", key="reject", icon=":material/close:", on_click=submit, args=("reject",))
+        else:
+            st.info("Only users with the reviewer role can approve or reject.", icon=":material/lock:")
+
+
+# Live updates while the agents work ---------------------------------------------------------------------
+def watch() -> None:
+    try:
+        with session.api() as client:
+            latest = client.run(run_id)
+    except ApiError:
+        return
+    if (latest["status"], len(latest["events"])) != (status, len(detail["events"])):
+        st.rerun()
+
+
+if status in fmt.ACTIVE and prefs.refresh_seconds:
+    st.fragment(watch, run_every=prefs.refresh_seconds)()

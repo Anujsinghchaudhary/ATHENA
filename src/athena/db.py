@@ -127,6 +127,13 @@ SCHEMA: list[str] = [
         revoked_at timestamptz
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS user_preferences (
+        username text PRIMARY KEY,
+        preferences jsonb NOT NULL,
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
 ]
 
 

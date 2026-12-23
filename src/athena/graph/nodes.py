@@ -273,12 +273,13 @@ class Nodes:
         }
         side_effecting = [c for c in calls if TOOLS[c.name].side_effect]
         if side_effecting:
+            count = len(side_effecting)
             update["escalation"] = self._escalation(
                 state,
                 "tool_approval",
                 agent,
-                f"The {agent} wants to run {len(side_effecting)} side-effecting tool call(s). They run only if "
-                "a reviewer approves.",
+                f"The {agent} proposes {count} action{'s' if count != 1 else ''} that change"
+                f"{'s' if count == 1 else ''} systems outside the run. Nothing runs until a reviewer approves.",
                 calls=side_effecting,
                 context={
                     "instructions": state["agent_messages"][0]["content"] if state["agent_messages"] else "",

@@ -154,6 +154,9 @@ services:
               "--server.headless=true", "--browser.gatherUsageStats=false"]
     environment:
       ATHENA_API_URL: http://api:8000
+      # Links shown in Settings, as the browser reaches them.
+      ATHENA_PUBLIC_API_URL: http://127.0.0.1:${ATHENA_API_PORT:-8000}
+      ATHENA_TRACES_URL: http://127.0.0.1:${ATHENA_JAEGER_PORT:-16686}/search?service=athena-worker
     ports:
       - "127.0.0.1:${ATHENA_UI_PORT:-8501}:8501"
     healthcheck:

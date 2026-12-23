@@ -1,0 +1,44 @@
+# ATHENA console theme. Streamlit reads this file from the directory it is started in (the repository root,
+# or /app in the container). The console follows the OS light/dark setting; readers can switch in the â‹® menu.
+
+[client]
+# Hide developer controls (rerun, clear cache, deploy). The menu keeps the theme selector.
+toolbarMode = "viewer"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+font = "Inter, 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif"
+headingFont = "Inter, 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif"
+codeFont = "'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+baseFontSize = 15
+headingFontSizes = ["2rem", "1.5rem", "1.2rem", "1.05rem", "1rem", "0.9rem"]
+headingFontWeights = [650, 620, 600, 600, 600, 600]
+metricValueFontSize = "1.9rem"
+baseRadius = "0.625rem"
+buttonRadius = "0.5rem"
+showWidgetBorder = true
+paddingTop = "2rem"
+paddingBottom = "4rem"
+
+[theme.light]
+primaryColor = "#4C5BD4"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F4F5F8"
+textColor = "#1B1D24"
+borderColor = "#E2E4EA"
+linkColor = "#4C5BD4"
+codeBackgroundColor = "#F4F5F8"
+dataframeHeaderBackgroundColor = "#F7F8FA"
+
+[theme.dark]
+# White button text on this accent is 4.6:1; links use the lighter linkColor.
+primaryColor = "#5B67E8"
+backgroundColor = "#0F1117"
+secondaryBackgroundColor = "#181B23"
+textColor = "#E7E8EE"
+borderColor = "#2A2E39"
+linkColor = "#A5AEFF"
+codeBackgroundColor = "#181B23"
+dataframeHeaderBackgroundColor = "#1C2029"

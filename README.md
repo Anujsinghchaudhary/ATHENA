@@ -104,8 +104,28 @@ docker compose up -d --build --wait
 docker compose exec api python -m athena.cli create-token --username alice --role reviewer
 ```
 
-The second command prints a token once. Open the console at <http://127.0.0.1:8501> and paste it. Start a run
-through the API (the console only shows and decides runs):
+The second command prints a token once. Open the console at <http://127.0.0.1:8501> and paste it.
+
+### The console
+
+The console is laid out like ChatGPT: each run is a conversation with the agents.
+
+![The console home](docs/screenshots/home.png)
+
+* **Sidebar:** New run, search, runs waiting for review, history grouped by day, and an account menu with Settings
+  and Sign out.
+* **New run:** type the task in the composer; pick the provider and step budget under it. In replay mode the
+  suggestion "EU checkout payment timeouts" starts the one task the recordings can answer.
+* **A run:** your task, then ATHENA's turns (a collapsed list of steps, the specialist's report, and a card for
+  each proposed action with every argument), your decisions, and the final answer. When a run needs a decision, a
+  review bar offers Approve and Reject, with a confirmation step by default.
+* **Settings** (account menu): auto-refresh, relative or absolute times, history length, provider for new runs,
+  decision confirmation; your account and role; and the server's read-only configuration. Preferences are saved
+  to your account.
+
+Light and dark themes follow the OS setting; switch in the ⋮ menu. Design notes and more screenshots:
+[docs/ui.md](docs/ui.md).
+Runs can also be started through the API:
 
 ```bash
 curl -s -X POST http://127.0.0.1:8000/runs \
@@ -118,7 +138,9 @@ the real providers, put `ATHENA_LLM_MODE=live` and `OPENAI_API_KEY` / `ANTHROPIC
 `.env.example`) and run `docker compose up -d` again.
 
 Other endpoints: `GET /runs`, `GET /runs/{id}` (escalation, tool ledger, audit timeline), `POST /runs/{id}/decision`
-(`reviewer` role). Traces: Jaeger UI at <http://127.0.0.1:16686>, service `athena-worker`, tag `athena.run_id`.
+(`reviewer` role), `GET /me` and `PUT /me/preferences` (console preferences), `GET /config` (non-secret server
+settings). `POST /runs` also accepts `provider` and `max_steps` (up to the server's limit). Traces: Jaeger UI at
+<http://127.0.0.1:16686>, service `athena-worker`, tag `athena.run_id`.
 
 ## Running the checks
 
@@ -126,9 +148,10 @@ All checks run with the stack up (`docker compose up -d --build --wait`) and use
 
 | Check | Command | What it asserts |
 | --- | --- | --- |
-| Everything | `uv run pytest` | All checks below plus unit tests (78 tests) |
+| Everything | `uv run pytest` | All checks below, the console tests and unit tests (110 tests) |
 | Crash-resume | `uv run pytest tests/integration/test_crash_resume.py` | A worker is SIGKILLed after `create_ticket` committed and before the checkpoint; after restart the run resumes from the last checkpoint (new checkpoint's parent is the pre-crash one), each tool has exactly one committed execution, `create_ticket` was served from the ledger, no LLM step ran twice |
-| Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; approve one and reject the other by clicking the Streamlit buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth and roles enforced |
+| Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; open each from the sidebar and approve one and reject the other with the console's buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth and roles enforced |
+| Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: bad tokens are refused and sign-out works; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; requesters see the review but no Approve / Reject; sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |
 | Provider parity | `uv run pytest tests/unit/test_provider_parity.py` | The same scenario through the OpenAI and Anthropic adapters (real SDKs, vcrpy cassettes) yields the identical normalized tool-call sequence (no stack needed) |
 | Fresh clone | `git clone <repo> athena && cd athena && docker compose up -d --build --wait && uv run pytest` | The full suite passes from a clean checkout |
 
@@ -171,6 +194,8 @@ All settings are environment variables (`src/athena/config.py`); Compose reads `
 | `POSTGRES_PASSWORD` | local-development value | Database password |
 | `ATHENA_TASK_SOFT_TIME_LIMIT_S`, `ATHENA_TASK_TIME_LIMIT_S`, `ATHENA_BROKER_VISIBILITY_TIMEOUT_S` | `900`, `960`, `1200` | Celery soft and hard limits; Redis redelivery delay (must exceed the hard limit) |
 | `ATHENA_API_PORT`, `ATHENA_UI_PORT`, `ATHENA_PG_PORT`, `ATHENA_JAEGER_PORT` | `8000`, `8501`, `55432`, `16686` | Host ports on 127.0.0.1 |
+| `ATHENA_API_URL` (console) | `http://api:8000` in Compose | Where the console calls the API |
+| `ATHENA_PUBLIC_API_URL`, `ATHENA_TRACES_URL` (console) | the host-port URLs | Links shown in Settings, as the browser reaches them |
 | `ATHENA_FAULT_HOLD_AFTER_TOOL` | unset | Test hook for the crash check: pause after this tool commits |
 
 ## Assumptions
@@ -210,8 +235,8 @@ Decisions made without asking, as instructed:
     advisory lock is free.
 15. **Tracing** goes to Jaeger with in-memory storage, so traces are lost when Jaeger restarts. Spans hold metadata
     only; the normalized text and tool calls of every LLM response are kept in `audit_log`.
-16. **The console has no "new run" form** because the requirements list only viewing and deciding; runs start
-    through `POST /runs`.
+16. **Console preferences are stored per user in PostgreSQL** (`user_preferences`), so they follow the user across
+    browsers. The token itself stays in the server-side Streamlit session only, so a reload asks for it again.
 17. **OWASP review** uses the 2026 edition of the OWASP Top 10 for LLM Applications.
 
 ## Dependency pins and API verification
@@ -258,7 +283,7 @@ src/athena/
   runner.py     advance_run logic (idempotent, lock-protected)
   worker.py     Celery app, task, recovery scan
   api.py        FastAPI
-  ui/app.py     Streamlit console
+  ui/           Streamlit console (chat layout): app.py, views/home.py + views/run.py, chat.py, theme in .streamlit/
   db.py, repository.py, memory.py, tracing.py, logging_setup.py, config.py, cli.py
 knowledge/      runbooks seeded into ChromaDB
 tests/unit/     no Docker needed

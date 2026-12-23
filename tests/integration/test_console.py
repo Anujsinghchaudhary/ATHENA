@@ -1,0 +1,191 @@
+"""The chat-style Streamlit console against the running stack: sign-in, composer, history, roles, settings."""
+
+from __future__ import annotations
+
+import os
+import uuid
+
+import httpx2
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from athena.samples import SAMPLE_TASK
+from tests.support import stack
+from tests.support.paths import REPO_ROOT
+
+UI_SCRIPT = REPO_ROOT / "src" / "athena" / "ui" / "app.py"
+HOME_HEADING = "## What should ATHENA look into?"
+
+
+def markdown(at: AppTest) -> list[str]:
+    return [m.value for m in at.markdown]
+
+
+def console(token: str | None = None) -> AppTest:
+    os.environ["ATHENA_API_URL"] = stack.api_url()
+    at = AppTest.from_file(str(UI_SCRIPT), default_timeout=30)
+    at.run()
+    if token:
+        at.text_input(key="sign_in_token").input(token)
+        at.button(key="sign-in").click().run()
+        assert not at.exception, at.exception
+        assert HOME_HEADING in markdown(at)
+    return at
+
+
+def open_settings(at: AppTest) -> AppTest:
+    at.button(key="open-settings").click().run()
+    assert any(b.key == "save-preferences" for b in at.button)
+    return at
+
+
+@pytest.fixture()
+def fresh_reviewer(running_stack) -> tuple[str, str]:
+    """A reviewer with default preferences (tests below change them)."""
+    name = f"pytest-console-{uuid.uuid4().hex[:6]}"
+    return name, stack.create_token(name, "reviewer")
+
+
+def test_sign_in_rejects_a_bad_token_and_signs_out(fresh_reviewer):
+    at = console()
+    assert "## Welcome to ATHENA" in markdown(at)
+    at.text_input(key="sign_in_token").input("not-a-real-token")
+    at.button(key="sign-in").click().run()
+    assert any("not accepted" in e.value for e in at.error)
+    assert HOME_HEADING not in markdown(at)
+
+    _, token = fresh_reviewer
+    at.text_input(key="sign_in_token").input(token)
+    at.button(key="sign-in").click().run()
+    assert HOME_HEADING in markdown(at)
+    at.button(key="sign-out").click().run()  # account menu at the foot of the sidebar
+    assert "## Welcome to ATHENA" in markdown(at)
+    assert any("signed out" in i.value for i in at.info)
+
+
+def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
+    name, token = fresh_reviewer
+    at = console(token)
+    at.segmented_control(key="composer_provider").set_value("anthropic")
+    at.slider(key="composer_steps").set_value(10)
+    at.chat_input(key="composer").set_value(SAMPLE_TASK).run()
+    assert not at.exception, at.exception
+    run_id = at.query_params.get("id")
+    assert run_id
+    assert any(f"Run {run_id.split('-')[0]}" in m for m in markdown(at))
+    # The task is the first message of the conversation, and the run is now in the sidebar history.
+    assert at.chat_message[0].name == "user"
+    assert any(b.key == f"hist-{run_id}" for b in at.sidebar.button)
+
+    api = stack.Api(token)
+    detail = api.wait_for(run_id, {"awaiting_approval"})
+    assert (detail["provider"], detail["max_steps"], detail["created_by"]) == ("anthropic", 10, name)
+    assert detail["task"] == SAMPLE_TASK
+    at.button(key="refresh").click().run()
+    assert any("Review required" in m for m in markdown(at))
+    assert any(b.key == f"review-{run_id}" for b in at.sidebar.button)  # listed under "Needs review"
+    assert api.decide(run_id, detail["pending_escalation"]["id"], "reject", "test cleanup").status_code == 202
+
+
+def test_suggestion_starts_the_recorded_task(fresh_reviewer):
+    _, token = fresh_reviewer
+    at = console(token)
+    at.button(key="suggest-sample").click().run()
+    run_id = at.query_params.get("id")
+    api = stack.Api(token)
+    detail = api.wait_for(run_id, {"awaiting_approval"})
+    assert detail["task"] == SAMPLE_TASK
+    assert api.decide(run_id, detail["pending_escalation"]["id"], "reject", "test cleanup").status_code == 202
+
+
+def test_requesters_see_runs_but_cannot_decide(api, requester_token):
+    run_id = api.create_run(SAMPLE_TASK)
+    escalation = api.wait_for(run_id, {"awaiting_approval"})["pending_escalation"]
+    try:
+        at = console(requester_token)
+        assert not any(b.key == "home-review" for b in at.button)  # no "waiting for your review" prompt
+        at.button(key=f"hist-{run_id}").click().run()
+        assert any("Review required" in m for m in markdown(at))
+        assert not any(b.key in ("approve", "reject") for b in at.button)
+        assert any("reviewer role" in i.value for i in at.info)
+    finally:
+        assert api.decide(run_id, escalation["id"], "reject", "test cleanup").status_code == 202
+
+
+def test_preferences_are_saved_per_user_and_apply_on_the_next_sign_in(fresh_reviewer):
+    _, token = fresh_reviewer
+    at = open_settings(console(token))
+    at.segmented_control(key="pref_refresh").set_value(0)
+    at.segmented_control(key="pref_page_size").set_value(10)
+    at.segmented_control(key="pref_time").set_value("absolute")
+    at.segmented_control(key="pref_provider").set_value("anthropic")
+    at.toggle(key="pref_confirm").set_value(False)
+    at.button(key="save-preferences").click().run()
+    assert any(t.value == "Preferences saved." for t in at.toast)
+
+    stored = httpx2.get(f"{stack.api_url()}/me", headers={"Authorization": f"Bearer {token}"}, timeout=10).json()
+    assert stored["preferences"] == {"refresh_seconds": 0, "default_view": "all", "page_size": 10,
+                                     "time_format": "absolute", "confirm_decisions": False,
+                                     "default_provider": "anthropic"}
+
+    again = console(token)  # a new browser session
+    assert again.segmented_control(key="composer_provider").value == "anthropic"
+    open_settings(again)
+    assert again.toggle(key="pref_confirm").value is False
+    again.button(key="restore-defaults").click().run()
+    restored = httpx2.get(f"{stack.api_url()}/me", headers={"Authorization": f"Bearer {token}"}, timeout=10).json()
+    assert restored["preferences"]["confirm_decisions"] is True
+    assert restored["preferences"]["default_provider"] == "server"
+
+
+def test_without_confirmation_a_decision_is_recorded_in_one_click(fresh_reviewer):
+    _, token = fresh_reviewer
+    reviewer = stack.Api(token)
+    assert reviewer.client.put("/me/preferences", json={"confirm_decisions": False}).status_code == 200
+    run_id = reviewer.create_run(SAMPLE_TASK)
+    reviewer.wait_for(run_id, {"awaiting_approval"})
+    at = console(token)
+    at.button(key=f"hist-{run_id}").click().run()
+    at.button(key="reject").click().run()
+    assert not any(b.key == "confirm-decision" for b in at.button)
+    assert any(t.value.startswith("Rejected.") for t in at.toast)
+    assert reviewer.wait_for(run_id, {"rejected"})["status"] == "rejected"
+
+
+def test_settings_show_the_server_configuration_without_secrets(fresh_reviewer):
+    _, token = fresh_reviewer
+    at = open_settings(console(token))
+    texts = [t.value for t in at.text]
+    assert "OpenAI · gpt-6.2-sol" in texts and "Anthropic · claude-sonnet-5-6" in texts
+    assert any(t.startswith("12 LLM calls per approval") for t in texts)
+    config = httpx2.get(f"{stack.api_url()}/config", headers={"Authorization": f"Bearer {token}"}, timeout=10).json()
+    assert config["llm_mode"] == "replay"
+    assert set(config["providers"]["openai"]) == {"model", "key_configured"}
+
+
+def test_sidebar_search_filters_the_history(fresh_reviewer):
+    _, token = fresh_reviewer
+    reviewer = stack.Api(token)
+    marker = f"ledger concurrency test: {uuid.uuid4().hex}"  # unrecorded task: the run fails fast
+    run_id = reviewer.create_run(marker)
+    reviewer.wait_for(run_id, {"failed"})
+    at = console(token)
+    at.sidebar.text_input(key="history_search").input(marker[-12:]).run()
+    keys = [b.key for b in at.sidebar.button if b.key and b.key.startswith("hist-")]
+    assert keys == [f"hist-{run_id}"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"refresh_seconds": 7}, {"page_size": 1000}, {"default_view": "everything"}, {"theme": "neon"}],
+)
+def test_invalid_preferences_are_rejected(fresh_reviewer, body):
+    _, token = fresh_reviewer
+    response = httpx2.put(f"{stack.api_url()}/me/preferences", json=body,
+                          headers={"Authorization": f"Bearer {token}"}, timeout=10)
+    assert response.status_code == 422
+
+
+def test_step_budget_cannot_exceed_the_server_limit(api):
+    response = api.client.post("/runs", json={"task": SAMPLE_TASK, "max_steps": 13})
+    assert response.status_code == 422

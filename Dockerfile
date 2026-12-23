@@ -27,5 +27,7 @@ RUN python -c "from chromadb.utils.embedding_functions import DefaultEmbeddingFu
 
 COPY --chown=athena:athena knowledge ./knowledge
 COPY --chown=athena:athena tests/cassettes/llm ./tests/cassettes/llm
+# Console theme; Streamlit reads .streamlit/config.toml from its working directory.
+COPY --chown=athena:athena .streamlit ./.streamlit
 
 EXPOSE 8000 8501

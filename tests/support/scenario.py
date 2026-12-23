@@ -10,10 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-TASK = (
-    "Checkout is failing for EU customers with payment timeouts since 09:00 UTC. Investigate with the runbooks "
-    "and past incidents, then open a ticket for the owning team and notify the incidents channel."
-)
+from athena.samples import SAMPLE_TASK
+
+TASK = SAMPLE_TASK
 
 RESEARCH_INSTRUCTIONS = (
     "Find the runbook guidance and any past incidents for EU checkout payment timeouts, including the severity "
