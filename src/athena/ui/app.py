@@ -21,7 +21,10 @@ st.set_page_config(
     menu_items={"About": "ATHENA: agents investigate and propose actions; people decide what runs."},
 )
 st.logo(str(ASSETS / "logo.svg"), icon_image=str(ASSETS / "mark.svg"), size="large")
-st.html(ASSETS / "chat.css")
+# The design system goes through st.markdown with unsafe_allow_html (raw HTML, no JavaScript): in 1.69 the
+# st.html path did not reliably get a style-only payload into the DOM, while this one is verified to. The file is
+# a static asset shipped with the console - never pass user text here.
+st.markdown(f"<style>{(ASSETS / 'chat.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
 pages = [
     st.Page(HOME_PAGE, title="New run", icon=":material/edit_square:", default=True),

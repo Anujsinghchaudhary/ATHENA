@@ -114,6 +114,18 @@ def test_safe_label_removes_markdown_from_sidebar_titles():
     assert fmt.safe_label("# heading\n- item", 40) == "heading - item"
 
 
+def test_history_label_colors_the_status_icon_and_keeps_the_task_safe():
+    assert fmt.history_label("Checkout is failing", "completed", 40) == (
+        ":green[:material/check_circle:] Checkout is failing")
+    assert fmt.history_label("x", "awaiting_approval", 40).startswith(":orange[:material/pending_actions:] ")
+    assert fmt.history_label("x", "mystery", 40) == ":gray[:material/help:] x"
+    hostile = fmt.history_label(":red[boom] ![x](http://evil)", "failed", 80)
+    prefix = ":red[:material/error:] "
+    assert hostile.startswith(prefix)
+    for char in "![]():":
+        assert char not in hostile.removeprefix(prefix)
+
+
 def test_history_groups_by_day_in_the_viewer_time_zone():
     assert fmt.history_group("2026-12-23T09:00:00+00:00", "UTC", NOW) == "Today"
     assert fmt.history_group("2026-12-22T09:00:00+00:00", "UTC", NOW) == "Yesterday"

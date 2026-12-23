@@ -241,6 +241,12 @@ def safe_label(text: str, limit: int) -> str:
     return one_line(cleaned, limit) or "Untitled run"
 
 
+def history_label(task: str, status: str, limit: int) -> str:
+    """Sidebar row label: the status icon in its semantic color, then the task cleaned by ``safe_label``."""
+    meta = status_meta(status)
+    return f":{meta.color}[{meta.icon}] {safe_label(task, limit)}"
+
+
 def history_group(value: str | datetime | None, tz_name: str | None, now: datetime | None = None) -> str:
     """Sidebar section for a run, by its creation day in the viewer's time zone."""
     moment = parse_ts(value)

@@ -42,9 +42,10 @@ def sidebar(runs: list[dict[str, Any]], current_id: str | None) -> None:
                               icon=":material/search:", label_visibility="collapsed", persist_state="session")
         waiting = [r for r in runs if r["status"] == "awaiting_approval"]
         if waiting and not query:
-            st.caption(f":material/pending_actions: Needs review · {len(waiting)}")
-            for run in waiting[:5]:
-                _history_item(run, current_id, prefix="review")
+            with st.container(key="sidebar-review"):  # keyed so CSS can style the caption as an amber label
+                st.caption(f":material/pending_actions: Needs review · {len(waiting)}")
+                for run in waiting[:5]:
+                    _history_item(run, current_id, prefix="review")
         groups: dict[str, list[dict[str, Any]]] = {}
         for run in fmt.filter_runs(runs, "all", query or ""):
             groups.setdefault(fmt.history_group(run["created_at"], timezone()), []).append(run)
@@ -66,12 +67,12 @@ def sidebar(runs: list[dict[str, Any]], current_id: str | None) -> None:
 
 
 def _history_item(run: dict[str, Any], current_id: str | None, prefix: str) -> None:
-    meta = fmt.status_meta(run["status"])
     active = run["id"] == current_id
+    # The status icon sits in the label so it can carry its semantic color; the label text is still the icon
+    # plus fmt.safe_label(task), so status is never color alone.
     if st.button(
-        fmt.safe_label(run["task"], 34),
+        fmt.history_label(run["task"], run["status"], 34),
         key=f"{prefix}-{run['id']}",
-        icon=meta.icon,
         type="secondary" if active else "tertiary",
         width="stretch",
     ):
@@ -214,7 +215,7 @@ def user_message(text: str, caption: str | None = None) -> None:
             st.caption(caption)
 
 
-def assistant_turn(turn: dict[str, Any], prefs: UserPreferences, *, working: bool) -> None:
+def assistant_turn(turn: dict[str, Any], prefs: UserPreferences, *, working: bool, position: int = 0) -> None:
     events = turn["events"]
     with st.chat_message("assistant", avatar=AGENT_AVATAR):
         if events:
@@ -232,8 +233,8 @@ def assistant_turn(turn: dict[str, Any], prefs: UserPreferences, *, working: boo
         escalation = turn.get("escalation")
         if escalation:
             st.text(escalation.get("reason", ""))
-            for call in escalation.get("tool_calls", []):
-                action_card(call)
+            for number, call in enumerate(escalation.get("tool_calls", [])):
+                action_card(call, key=f"action-{position}-{number}")
 
 
 def _last_report(events: list[dict[str, Any]]) -> str | None:
@@ -245,9 +246,9 @@ def _last_report(events: list[dict[str, Any]]) -> str | None:
     return None
 
 
-def action_card(call: dict[str, Any]) -> None:
+def action_card(call: dict[str, Any], key: str | None = None) -> None:
     meta = fmt.tool_meta(call.get("name", ""))
-    with st.container(border=True, gap="small"):
+    with st.container(border=True, gap="small", key=key):  # keyed so CSS can render it as an elevated card
         st.markdown(f"**{meta.icon} {meta.label}**")
         for name, value in (call.get("arguments") or {}).items():
             label, content = st.columns([1, 4])

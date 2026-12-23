@@ -81,8 +81,46 @@ model dropdown.
 | --- | --- |
 | ![The home screen's model dropdown with a connection's models](screenshots/model-dropdown.png) | ![The Kiro tile and its note](screenshots/connections-kiro-dark.png) |
 
-Theme: light and dark follow the OS setting (switch in the ⋮ menu), indigo accent, set in `.streamlit/config.toml`;
-layout refinements (reading width, compact history, user bubbles) in `src/athena/ui/assets/chat.css`.
+Theme: light and dark follow the OS setting (switch in the ⋮ menu), indigo accent (#4C5BD4 light, #5B67E8 dark),
+set in `.streamlit/config.toml`; everything else in `src/athena/ui/assets/chat.css` (see the design system below).
+
+## Design system
+
+`src/athena/ui/assets/chat.css` is the console's only styling layer (no JavaScript, no build step). `app.py`
+injects it as a static `<style>` block. It is organized in numbered sections: foundations, rhythm, sidebar,
+sign-in, composer, conversation, run page. Rules hook onto Streamlit's `data-testid` attributes and the
+`st-key-<key>` classes that keyed containers and widgets get.
+
+**Colors in both themes.** Streamlit 1.69 exposes no `--st-*` CSS variables for the theme and sets no theme
+attribute, so the stylesheet cannot ask which theme is active. Instead the `--athena-*` tokens in section 1 derive
+from `currentColor`, the theme's text color (dark on the light page, light on the dark page), with `color-mix`:
+
+| Token | Value | Used for |
+| --- | --- | --- |
+| `--athena-surface`, `--athena-surface-strong` | 5 % and 9 % of the text color | Bubbles, chips, hover backgrounds |
+| `--athena-border` | 14 % of the text color | Hairlines and card borders |
+| `--athena-primary` | Indigo mixed 86 % with the text color | Action card edge, focus ring, active row, Live marker |
+| `--athena-amber-text` | Amber mixed 72 % with the text color | NEEDS REVIEW label, review card |
+| `--athena-shadow-sm`, `--athena-shadow-md` | Neutral black rgba | Raised composer, cards, sign-in card |
+
+Browsers without `color-mix` get the plain rgba fallbacks, which read on both page colors.
+
+**Components.**
+
+| Component | Treatment |
+| --- | --- |
+| Composer (`home-hero`) | Rounded pill (1.75 rem radius), hairline border, layered shadow; an indigo ring and border while the field has focus |
+| Composer row (`composer-bar`) and suggestions (`home-suggest`) | Model select, step budget and Add API as a row of rounded chips; suggestions are fully rounded chips that lift on hover |
+| Sidebar | Highlighted New run button, pill search field, small uppercase group labels with letter spacing, rounded rows with a 150 ms hover, the open run as a tinted pill, status icons colored by `format.history_label` (icon plus label text, never color alone), hairline above the account menu |
+| Conversation | 50 rem reading column, 1.6 line height; the user bubble has an asymmetric radius and a soft shadow, the reviewer's decision bubble a violet gavel accent; ATHENA's turns stay on the page background |
+| Action cards | 1 rem radius, hairline border, soft shadow, 3 px indigo leading edge |
+| Run header (`run-header`) | Title bar with a bottom hairline; a pulsing dot and the word **Live** (`run-pulse`) while the run is queued or running |
+| Review card (`review-bar`) | Amber tint, orange leading edge, 1.25 rem radius, soft shadow |
+| Sign-in (`sign-in-card`) | Centered card with border and shadow |
+| Chrome | Thin scrollbars, indigo `:focus-visible` outlines, 160 ms color and background transitions |
+
+**Motion.** Chat messages fade and slide in (`athena-fade-in-up`, about 250 ms); the Live dot pulses
+(`athena-pulse`). A `@media (prefers-reduced-motion: reduce)` block turns off every animation and transition.
 
 ## Implementation
 

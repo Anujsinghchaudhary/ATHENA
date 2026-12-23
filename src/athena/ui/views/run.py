@@ -33,6 +33,11 @@ with st.container(horizontal=True, vertical_alignment="center", key="run-header"
     st.markdown(f"**{fmt.status_meta(status).icon} Run {fmt.short_id(detail['id'])}**", width="content")
     meta = fmt.status_meta(status)
     st.badge(meta.label, icon=meta.icon, color=meta.color)  # type: ignore[arg-type]
+    if status in fmt.ACTIVE:
+        # A live indicator: CSS draws a pulsing dot before the caption. Streamlit drops empty containers, so it
+        # carries a word, which also keeps the signal from being color or motion alone.
+        with st.container(key="run-pulse", horizontal=True, vertical_alignment="center", width="content"):
+            st.caption("Live")
     st.space("stretch")
     with st.popover("Details", icon=":material/info:", key="run-details"):
         st.caption("Provider")
@@ -65,7 +70,7 @@ for index, turn in enumerate(turns):
     last = index == len(turns) - 1
     if not turn["events"] and not turn.get("escalation") and not (last and status in fmt.ACTIVE):
         continue
-    chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE)
+    chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE, position=index)
 if status in ("completed", "rejected", "failed"):
     chat.final_message(detail)
 

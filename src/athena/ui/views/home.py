@@ -98,7 +98,7 @@ with st.container(key="home-hero"):
 
     st.space("small")
     st.caption("Try", text_alignment="center")
-    with st.container(horizontal=True, horizontal_alignment="center"):
+    with st.container(horizontal=True, horizontal_alignment="center", key="home-suggest"):
         if st.button("EU checkout payment timeouts", key="suggest-sample", icon=":material/shopping_cart:"):
             start(SAMPLE_TASK)
         if config["llm_mode"] != "replay":
