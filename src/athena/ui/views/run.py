@@ -4,7 +4,7 @@ import json
 
 import streamlit as st
 
-from athena.ui import chat, session
+from athena.ui import chat, mindmap_ui, session
 from athena.ui import format as fmt
 from athena.ui.client import ApiError
 from athena.ui.components import when
@@ -27,6 +27,11 @@ if detail is None:
 
 status = detail["status"]
 escalation = detail.get("pending_escalation") if status == "awaiting_approval" else None
+
+
+def toggle_map() -> None:
+    st.session_state["agent_map_open"] = not st.session_state.get("agent_map_open", False)
+
 
 # Header: title, status, details -------------------------------------------------------------------------
 with st.container(horizontal=True, vertical_alignment="center", key="run-header"):
@@ -54,6 +59,13 @@ with st.container(horizontal=True, vertical_alignment="center", key="run-header"
         with st.expander("Raw audit events", icon=":material/data_object:"):
             st.json(detail["events"], expanded=False)
     st.button("Refresh", key="refresh", icon=":material/refresh:", type="tertiary")
+    map_open = st.session_state.get("agent_map_open", False)
+    st.button("Hide agent map" if map_open else "Agent map", key="agent-map", icon=":material/account_tree:",
+              type="tertiary", on_click=toggle_map)
+
+# Agent map: a live mind map of who is working now, on what, and the estimated finish ---------------------
+if st.session_state.get("agent_map_open", False):
+    mindmap_ui.panel(run_id, detail)
 
 # Conversation --------------------------------------------------------------------------------------------
 chat.user_message(detail["task"], caption=f"{detail['created_by']} · {when(detail['created_at'], prefs)}")

@@ -51,3 +51,7 @@ section[data-testid="stSidebar"] .st-key-history_search { margin: 0.25rem 0 0.5r
 /* Header row and the review bar. */
 .st-key-run-header { padding-bottom: 0.25rem; }
 .st-key-review-bar { border-radius: 1.25rem; }
+
+/* Agent map panel on the run page. The map itself is an SVG image with its own styles (assets/mindmap.css). */
+.st-key-agent-map-panel { border-radius: 1.25rem; }
+.st-key-agent-map-panel [data-testid="stImage"] img { width: 100%; height: auto; }
