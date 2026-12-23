@@ -1,0 +1,124 @@
+"""Escalation: pause two runs for approval, restart the entire stack, then approve one and reject the other
+through the Streamlit UI (which calls the API's decision endpoint) and check each continues accordingly."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from tests.support import stack
+from tests.support.paths import REPO_ROOT
+from tests.support.scenario import EXPECTED_LLM_CALLS, TASK
+
+UI_SCRIPT = REPO_ROOT / "src" / "athena" / "ui" / "app.py"
+
+
+def decide_in_ui(token: str, run_id: str, decision: str, comment: str) -> AppTest:
+    os.environ["ATHENA_API_URL"] = stack.api_url()
+    at = AppTest.from_file(str(UI_SCRIPT), default_timeout=30)
+    at.run()
+    at.text_input(key="token").input(token).run()
+    assert not at.exception, at.exception
+    # The console lists the paused run and shows its pending escalation with the proposed calls.
+    assert any("Paused for approval" in s.value for s in at.subheader)
+    at.selectbox(key="run_select").select(run_id).run()
+    assert any(s.value == "Pending escalation" for s in at.subheader)
+    shown_calls = "\n".join(c.value for c in at.code)
+    assert '"tool": "create_ticket"' in shown_calls and '"tool": "send_notification"' in shown_calls
+    at.text_area(key="comment").input(comment).run()
+    at.button(key=decision).click().run()
+    assert not at.exception, at.exception
+    assert at.success, [e.value for e in at.error]
+    assert at.success[0].value.lower().startswith(decision)
+    return at
+
+
+def test_paused_runs_survive_a_full_restart_and_follow_the_reviewer_decision(api, reviewer_token, reviewer_name):
+    approved = api.create_run(TASK)
+    rejected = api.create_run(TASK, provider="anthropic")
+    escalations = {}
+    for run_id in (approved, rejected):
+        detail = api.wait_for(run_id, {"awaiting_approval"})
+        escalation = detail["pending_escalation"]
+        assert escalation["kind"] == "tool_approval"
+        assert [c["name"] for c in escalation["tool_calls"]] == ["create_ticket", "send_notification"]
+        assert escalation["context"]["instructions"]
+        escalations[run_id] = escalation["id"]
+
+    with stack.db_connect() as db:
+        for run_id in (approved, rejected):
+            assert stack.count_rows(db, "tickets", run_id) == 0  # nothing runs before approval
+            assert stack.count_rows(db, "notifications", run_id) == 0
+
+    # Restart everything: containers and network are recreated; named volumes (Postgres, Redis, Chroma) stay.
+    stack.compose("down")
+    stack.compose("up", "-d", "--wait")
+
+    fresh = stack.Api(reviewer_token)
+    for run_id in (approved, rejected):
+        detail = fresh.run(run_id)
+        assert detail["status"] == "awaiting_approval"
+        assert detail["pending_escalation"]["id"] == escalations[run_id]
+
+    decide_in_ui(reviewer_token, approved, "approve", "Matches the runbook.")
+    decide_in_ui(reviewer_token, rejected, "reject", "Duplicate of the first run.")
+
+    done_approved = fresh.wait_for(approved, {"completed", "rejected", "failed"})
+    done_rejected = fresh.wait_for(rejected, {"completed", "rejected", "failed"})
+    assert done_approved["status"] == "completed", done_approved.get("error")
+    assert done_rejected["status"] == "rejected", done_rejected.get("error")
+    assert "Duplicate of the first run." in done_rejected["final_answer"]
+    assert done_approved["step_count"] == EXPECTED_LLM_CALLS
+
+    with stack.db_connect() as db:
+        assert stack.count_rows(db, "tickets", approved) == 1
+        assert stack.count_rows(db, "notifications", approved) == 1
+        assert stack.count_rows(db, "tickets", rejected) == 0
+        assert stack.count_rows(db, "notifications", rejected) == 0
+        # The rejected run made no further LLM calls after the decision.
+        rejected_events = [e["event"] for e in stack.events(db, rejected)]
+        assert rejected_events.count("llm_call") == 5
+        for run_id, decision in ((approved, "approve"), (rejected, "reject")):
+            decided = [e for e in stack.events(db, run_id) if e["event"] == "approval_decided"]
+            assert len(decided) == 1
+            assert decided[0]["actor"] == f"reviewer:{reviewer_name}"
+            assert decided[0]["data"]["decision"] == decision
+
+    # A decision applies once: a second one for the same escalation is refused.
+    again = fresh.decide(approved, escalations[approved], "reject")
+    assert again.status_code == 409
+
+
+@pytest.mark.parametrize("header", [None, "Bearer not-a-real-token"])
+def test_decisions_require_authentication(running_stack, header):
+    import httpx2
+
+    headers = {"Authorization": header} if header else {}
+    response = httpx2.post(
+        f"{stack.api_url()}/runs/00000000-0000-0000-0000-000000000000/decision",
+        json={"escalation_id": "esc_x", "decision": "approve"},
+        headers=headers,
+        timeout=10,
+    )
+    assert response.status_code == 401
+
+
+def test_requesters_cannot_decide(api, requester_token):
+    run_id = api.create_run(TASK)
+    escalation = api.wait_for(run_id, {"awaiting_approval"})["pending_escalation"]
+    requester = stack.Api(requester_token)
+    assert requester.decide(run_id, escalation["id"], "approve").status_code == 403
+    assert api.decide(run_id, "esc_stale", "approve").status_code == 409  # wrong escalation id
+    assert api.decide(run_id, escalation["id"], "reject", "cleanup").status_code == 202
+    assert api.wait_for(run_id, {"rejected"})["status"] == "rejected"
+
+
+def test_run_creation_is_idempotent(api):
+    key = f"pytest-{os.urandom(6).hex()}"
+    first = api.create_run(TASK, idempotency_key=key)
+    second = api.create_run(TASK, idempotency_key=key)
+    assert first == second
+    escalation = api.wait_for(first, {"awaiting_approval"})["pending_escalation"]
+    assert api.decide(first, escalation["id"], "reject", "test cleanup").status_code == 202

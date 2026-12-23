@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.scratch
+NOTES.md
+**/__pycache__
+**/*.pyc
+.pytest_cache
+docs
+tests/unit
+tests/integration
+tests/conftest.py
+tests/support

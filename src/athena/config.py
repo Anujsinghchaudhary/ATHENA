@@ -1,0 +1,86 @@
+"""Runtime configuration. Every value comes from environment variables; secrets use ``SecretStr``."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ProviderName = Literal["openai", "anthropic"]
+LLMMode = Literal["live", "replay", "record"]
+
+
+class Settings(BaseSettings):
+    """ATHENA settings. Application values use the ``ATHENA_`` prefix; provider keys use their usual names."""
+
+    model_config = SettingsConfigDict(env_prefix="ATHENA_", extra="ignore", populate_by_name=True)
+
+    # Infrastructure
+    database_url: SecretStr = Field(
+        default=SecretStr("postgresql://athena@localhost:5432/athena"),
+        description="libpq connection string. It contains the database password, so it is a secret.",
+    )
+    redis_url: str = "redis://localhost:6379/0"
+    chroma_host: str = "localhost"
+    chroma_port: int = 8000
+    otlp_traces_endpoint: str | None = Field(
+        default=None, description="OTLP/HTTP traces endpoint, e.g. http://jaeger:4318/v1/traces. Unset disables export."
+    )
+    service_name: str = "athena"
+
+    # LLM providers
+    llm_mode: LLMMode = Field(
+        default="live",
+        description="live: call the provider APIs. replay: serve LLM HTTP calls from vcrpy cassettes only. "
+        "record: call the APIs and append new interactions to the cassettes.",
+    )
+    cassette_dir: Path = Path("tests/cassettes/llm")
+    default_provider: ProviderName = "openai"
+    openai_model: str = "gpt-6.2-sol"
+    openai_reasoning_effort: Literal["none", "low", "medium", "high", "xhigh"] = "medium"
+    anthropic_model: str = "claude-sonnet-5-6"
+    anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    openai_api_key: SecretStr | None = Field(default=None, validation_alias="OPENAI_API_KEY")
+    anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
+    llm_timeout_s: float = 90.0
+    llm_max_attempts: int = Field(default=3, ge=1, le=6)
+    llm_max_output_tokens: int = 8192
+
+    # Tools
+    tool_timeout_s: float = 15.0
+    tool_max_attempts: int = Field(default=3, ge=1, le=6)
+    knowledge_top_k: int = 3
+    memory_top_k: int = 3
+    knowledge_dir: Path = Path("knowledge")
+
+    # Graph limits
+    max_steps: int = Field(default=12, ge=2, le=100)
+    max_invalid_streak: int = Field(default=2, ge=1, le=10)
+    max_task_chars: int = 4000
+
+    # Celery
+    task_soft_time_limit_s: int = 900
+    task_time_limit_s: int = 960
+    broker_visibility_timeout_s: int = Field(
+        default=1200, description="Must exceed task_time_limit_s, or Redis redelivers tasks that are still running."
+    )
+    task_max_retries: int = 5
+    task_retry_delay_s: int = 5
+    worker_soft_shutdown_timeout_s: float = 10.0
+
+    # UI
+    api_url: str = "http://localhost:8000"
+
+    # Fault injection for the crash-resume test. Unset in normal operation.
+    fault_hold_after_tool: str | None = Field(
+        default=None, description="After this tool commits a fresh execution, sleep fault_hold_seconds (test hook)."
+    )
+    fault_hold_seconds: float = 120.0
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

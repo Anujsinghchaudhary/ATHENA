@@ -1,0 +1,192 @@
+"""PostgreSQL connections, schema migration and per-run advisory locks."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import uuid
+from collections.abc import Iterator
+from typing import Any
+
+import psycopg
+from langgraph.checkpoint.postgres import PostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool
+
+from athena.config import Settings
+
+log = logging.getLogger(__name__)
+
+# PostgresSaver requires autocommit, prepare_threshold=0 and dict rows; ATHENA's own queries use explicit
+# transactions (conn.transaction()) on the same kind of connection.
+CONNECTION_KWARGS: dict[str, Any] = {"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row}
+_MIGRATION_LOCK = 0x415448454E41  # "ATHENA"
+
+SCHEMA: list[str] = [
+    """
+    CREATE TABLE IF NOT EXISTS runs (
+        id uuid PRIMARY KEY,
+        task text NOT NULL,
+        provider text NOT NULL CHECK (provider IN ('openai', 'anthropic')),
+        model text NOT NULL,
+        status text NOT NULL CHECK (status IN ('queued', 'running', 'awaiting_approval', 'completed',
+                                               'rejected', 'failed')),
+        created_by text NOT NULL,
+        idempotency_key text UNIQUE,
+        max_steps integer NOT NULL,
+        step_count integer NOT NULL DEFAULT 0,
+        pending_escalation jsonb,
+        final_answer text,
+        error text,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS runs_status_idx ON runs (status, updated_at DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS escalation_decisions (
+        escalation_id text PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id),
+        kind text NOT NULL,
+        decision text NOT NULL CHECK (decision IN ('approve', 'reject')),
+        reviewer text NOT NULL,
+        comment text NOT NULL DEFAULT '',
+        decided_at timestamptz NOT NULL DEFAULT now(),
+        applied_at timestamptz
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS tool_executions (
+        idempotency_key text PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id),
+        tool_call_id text NOT NULL,
+        tool_name text NOT NULL,
+        arguments jsonb NOT NULL,
+        status text NOT NULL CHECK (status IN ('started', 'succeeded')),
+        result jsonb,
+        executions integer NOT NULL DEFAULT 0,
+        replays integer NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        completed_at timestamptz
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS tool_executions_run_idx ON tool_executions (run_id)",
+    """
+    CREATE TABLE IF NOT EXISTS task_executions (
+        idempotency_key text PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id),
+        task_name text NOT NULL,
+        status text NOT NULL CHECK (status IN ('started', 'done')),
+        attempts integer NOT NULL DEFAULT 1,
+        outcome text,
+        started_at timestamptz NOT NULL DEFAULT now(),
+        finished_at timestamptz
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS audit_log (
+        id bigserial PRIMARY KEY,
+        run_id uuid REFERENCES runs (id),
+        ts timestamptz NOT NULL DEFAULT now(),
+        actor text NOT NULL,
+        event text NOT NULL,
+        data jsonb NOT NULL DEFAULT '{}'::jsonb,
+        trace_id text
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS audit_log_run_idx ON audit_log (run_id, id)",
+    """
+    CREATE TABLE IF NOT EXISTS tickets (
+        id bigserial PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id),
+        idempotency_key text NOT NULL UNIQUE,
+        title text NOT NULL,
+        description text NOT NULL,
+        severity text NOT NULL,
+        service text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS notifications (
+        id bigserial PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id),
+        idempotency_key text NOT NULL UNIQUE,
+        channel text NOT NULL,
+        message text NOT NULL,
+        status text NOT NULL DEFAULT 'queued',
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS api_tokens (
+        token_hash text PRIMARY KEY,
+        username text NOT NULL,
+        role text NOT NULL CHECK (role IN ('requester', 'reviewer')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        revoked_at timestamptz
+    )
+    """,
+]
+
+
+def conninfo(settings: Settings) -> str:
+    return settings.database_url.get_secret_value()
+
+
+def connect(settings: Settings) -> psycopg.Connection[dict[str, Any]]:
+    return psycopg.connect(conninfo(settings), **CONNECTION_KWARGS)
+
+
+def create_pool(settings: Settings, *, min_size: int = 1, max_size: int = 8, name: str = "athena") -> ConnectionPool:
+    return ConnectionPool(
+        conninfo(settings),
+        min_size=min_size,
+        max_size=max_size,
+        kwargs=CONNECTION_KWARGS,
+        name=name,
+        timeout=30,
+        open=True,
+    )
+
+
+def migrate(settings: Settings) -> None:
+    """Create ATHENA's tables and LangGraph's checkpoint tables. Safe to run concurrently and repeatedly."""
+    with connect(settings) as conn:
+        conn.execute("SELECT pg_advisory_lock(%s)", (_MIGRATION_LOCK,))
+        try:
+            for statement in SCHEMA:
+                conn.execute(statement)
+            PostgresSaver(conn).setup()
+        finally:
+            conn.execute("SELECT pg_advisory_unlock(%s)", (_MIGRATION_LOCK,))
+    log.info("database schema is up to date")
+
+
+def run_lock_key(run_id: str) -> int:
+    return int.from_bytes(uuid.UUID(run_id).bytes[:8], "big", signed=True)
+
+
+@contextlib.contextmanager
+def run_lock(settings: Settings, run_id: str) -> Iterator[bool]:
+    """Session-level advisory lock held for as long as a worker executes the run.
+
+    Yields False when another live session holds it. If the holder dies, PostgreSQL ends its session and
+    releases the lock, so a crashed worker never blocks recovery.
+    """
+    with connect(settings) as conn:
+        acquired = bool(conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (run_lock_key(run_id),)).fetchone()["ok"])
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                conn.execute("SELECT pg_advisory_unlock(%s)", (run_lock_key(run_id),))
+
+
+def is_run_locked(conn: psycopg.Connection[Any], run_id: str) -> bool:
+    """True when some session holds the run's advisory lock (probe without keeping it)."""
+    key = run_lock_key(run_id)
+    got = bool(conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (key,)).fetchone()["ok"])
+    if got:
+        conn.execute("SELECT pg_advisory_unlock(%s)", (key,))
+    return not got

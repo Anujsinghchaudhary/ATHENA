@@ -1,0 +1,199 @@
+"""Advances one run by one step of work. Idempotent: any number of deliveries converge on the same result."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+import psycopg
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.errors import GraphRecursionError
+from langgraph.types import Command
+
+from athena.config import ProviderName, Settings
+from athena.db import create_pool, run_lock
+from athena.graph import GraphDeps, compile_graph, initial_state, recursion_limit
+from athena.memory import ChromaMemory
+from athena.providers import (
+    LLMProvider,
+    PermanentProviderError,
+    TransientProviderError,
+    build_provider,
+)
+from athena.repository import TERMINAL_STATUSES, Repository
+from athena.tools import PostgresToolExecutor, TransientToolError
+from athena.tracing import get_tracer, run_context
+
+log = logging.getLogger(__name__)
+WORKER_ACTOR = "system:worker"
+
+
+class RunBusy(Exception):
+    """Another live worker holds the run's advisory lock."""
+
+
+class RetryableRunError(Exception):
+    """Transient infrastructure or provider failure; the task should be retried later."""
+
+
+TRANSIENT_ERRORS: tuple[type[BaseException], ...] = (
+    TransientProviderError,
+    TransientToolError,
+    psycopg.OperationalError,
+)
+
+
+class Runtime:
+    """Per-process resources: connection pool, checkpointer, compiled graph, providers."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.pool = create_pool(settings, min_size=1, max_size=6, name="athena-worker")
+        self.repo = Repository(self.pool)
+        self.memory = ChromaMemory(settings)
+        self.executor = PostgresToolExecutor(pool=self.pool, search=self.memory, settings=settings)
+        self._providers: dict[str, LLMProvider] = {}
+        deps = GraphDeps(
+            settings=settings,
+            provider_for=self.provider,
+            executor=self.executor,
+            memory=self.memory,
+            audit=self.repo.audit,
+        )
+        self.graph = compile_graph(deps, PostgresSaver(self.pool))
+        self.runner = RunAdvancer(self)
+
+    def provider(self, name: str) -> LLMProvider:
+        if name not in self._providers:
+            self._providers[name] = build_provider(name, self.settings)  # type: ignore[arg-type]
+        return self._providers[name]
+
+    def close(self) -> None:
+        self.pool.close()
+
+
+class RunAdvancer:
+    def __init__(self, runtime: Runtime) -> None:
+        self.rt = runtime
+        self.repo = runtime.repo
+        self.graph = runtime.graph
+
+    @staticmethod
+    def task_key(run_id: str, trigger: str) -> str:
+        return f"advance:{run_id}:{trigger}"
+
+    def _config(self, run: dict[str, Any]) -> dict[str, Any]:
+        return {"configurable": {"thread_id": str(run["id"])}, "recursion_limit": recursion_limit(run["max_steps"])}
+
+    def advance(self, run_id: str, trigger: str) -> str:
+        with run_context(run_id), get_tracer().start_as_current_span("athena.advance_run") as span:
+            span.set_attribute("athena.trigger", trigger)
+            with run_lock(self.rt.settings, run_id) as locked:
+                if not locked:
+                    span.set_attribute("athena.outcome", "busy")
+                    raise RunBusy(run_id)
+                outcome = self._advance_locked(run_id, trigger)
+                span.set_attribute("athena.outcome", outcome)
+                return outcome
+
+    def _advance_locked(self, run_id: str, trigger: str) -> str:
+        key = self.task_key(run_id, trigger)
+        if self.repo.task_is_done(key):
+            return "duplicate"
+        run = self.repo.get_run(run_id)
+        if run is None:
+            log.warning("advance_run for unknown run %s", run_id)
+            return "unknown_run"
+        attempts = self.repo.task_started(key, run_id, "advance_run")
+        if run["status"] in TERMINAL_STATUSES:
+            self.repo.task_done(key, "already_terminal")
+            return "already_terminal"
+
+        config = self._config(run)
+        snapshot = self.graph.get_state(config)
+        decision: dict[str, Any] | None = None
+        if not snapshot.values:
+            graph_input: Any = initial_state(
+                run_id=run_id, task=run["task"], provider=run["provider"], max_steps=run["max_steps"]
+            )
+            event, data = "run_started", {"trigger": trigger}
+        elif snapshot.interrupts:
+            escalation = snapshot.interrupts[0].value
+            decision = self.repo.get_decision(escalation["id"])
+            if decision is None:
+                self._mark_awaiting(run_id, escalation, snapshot.values, announce=False)
+                self.repo.task_done(key, "awaiting_approval")
+                return "awaiting_approval"
+            graph_input = Command(
+                resume={
+                    "escalation_id": decision["escalation_id"],
+                    "decision": decision["decision"],
+                    "reviewer": decision["reviewer"],
+                    "comment": decision["comment"],
+                }
+            )
+            event, data = "decision_applied", {"escalation_id": escalation["id"], "decision": decision["decision"]}
+        elif snapshot.next:
+            graph_input = None  # unfinished work from a crashed or timed-out attempt
+            event, data = "run_resumed", {
+                "trigger": trigger,
+                "attempt": attempts,
+                "from_checkpoint": snapshot.config["configurable"].get("checkpoint_id"),
+                "next": list(snapshot.next),
+            }
+        else:
+            self._mark_finished(run_id, snapshot.values)
+            self.repo.task_done(key, snapshot.values.get("status", "completed"))
+            return "synced"
+
+        self.repo.update_run(run_id, status="running", pending_escalation=None)
+        self.repo.audit(run_id, WORKER_ACTOR, event, data)
+        try:
+            self.graph.invoke(graph_input, config, durability="sync")
+        except TRANSIENT_ERRORS as exc:
+            self.repo.audit(run_id, WORKER_ACTOR, "transient_error", {"error": str(exc)[:2000]})
+            raise RetryableRunError(str(exc)) from exc
+        except (PermanentProviderError, GraphRecursionError, ValueError) as exc:
+            self.fail(run_id, f"{type(exc).__name__}: {exc}")
+            self.repo.task_done(key, "failed")
+            return "failed"
+
+        if decision is not None:
+            self.repo.mark_decision_applied(decision["escalation_id"])
+        snapshot = self.graph.get_state(config)
+        if snapshot.interrupts:
+            self._mark_awaiting(run_id, snapshot.interrupts[0].value, snapshot.values, announce=True)
+            outcome = "awaiting_approval"
+        else:
+            self._mark_finished(run_id, snapshot.values)
+            outcome = snapshot.values["status"]
+        self.repo.task_done(key, outcome)
+        return outcome
+
+    def _mark_awaiting(self, run_id: str, escalation: dict[str, Any], values: dict[str, Any], *, announce: bool) -> None:
+        self.repo.update_run(
+            run_id, status="awaiting_approval", pending_escalation=escalation, step_count=values.get("step_count", 0)
+        )
+        if announce:
+            self.repo.audit(run_id, WORKER_ACTOR, "approval_requested", escalation)
+
+    def _mark_finished(self, run_id: str, values: dict[str, Any]) -> None:
+        status = values.get("status", "completed")
+        if status not in ("completed", "rejected"):
+            status = "completed"
+        self.repo.update_run(
+            run_id,
+            status=status,
+            pending_escalation=None,
+            final_answer=values.get("final_answer"),
+            step_count=values.get("step_count", 0),
+        )
+        self.repo.audit(run_id, WORKER_ACTOR, f"run_{status}", {"final_answer": values.get("final_answer")})
+
+    def fail(self, run_id: str, error: str) -> None:
+        self.repo.update_run(run_id, status="failed", error=error[:4000])
+        self.repo.audit(run_id, WORKER_ACTOR, "run_failed", {"error": error[:4000]})
+
+
+def provider_model(settings: Settings, provider: ProviderName) -> str:
+    return settings.openai_model if provider == "openai" else settings.anthropic_model

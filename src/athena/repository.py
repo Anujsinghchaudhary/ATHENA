@@ -1,0 +1,210 @@
+"""SQL for runs, decisions, task idempotency keys, audit events and API tokens. All queries are parameterized."""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import uuid
+from typing import Any
+
+from psycopg.types.json import Jsonb
+from psycopg_pool import ConnectionPool
+
+from athena.tracing import current_trace_id
+
+TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed"})
+RUN_STATUSES = ("queued", "running", "awaiting_approval", "completed", "rejected", "failed")
+
+
+class DecisionConflict(Exception):
+    """The decision does not apply: wrong run state, stale escalation id, or already decided."""
+
+
+class Repository:
+    def __init__(self, pool: ConnectionPool) -> None:
+        self.pool = pool
+
+    # Runs -----------------------------------------------------------------------------------------------
+    def create_run(
+        self,
+        *,
+        task: str,
+        provider: str,
+        model: str,
+        max_steps: int,
+        created_by: str,
+        idempotency_key: str | None,
+    ) -> tuple[dict[str, Any], bool]:
+        """Insert a run. Returns (run, created). A repeated Idempotency-Key returns the original run."""
+        run_id = str(uuid.uuid4())
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO runs (id, task, provider, model, status, created_by, idempotency_key, max_steps)
+                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s)
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING *
+                """,
+                (run_id, task, provider, model, created_by, idempotency_key, max_steps),
+            ).fetchone()
+            if row is not None:
+                return row, True
+            existing = conn.execute("SELECT * FROM runs WHERE idempotency_key = %s", (idempotency_key,)).fetchone()
+            assert existing is not None
+            return existing, False
+
+    def get_run(self, run_id: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            return conn.execute("SELECT * FROM runs WHERE id = %s", (run_id,)).fetchone()
+
+    def list_runs(self, statuses: list[str] | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            if statuses:
+                return conn.execute(
+                    "SELECT * FROM runs WHERE status = ANY(%s) ORDER BY created_at DESC LIMIT %s", (statuses, limit)
+                ).fetchall()
+            return conn.execute("SELECT * FROM runs ORDER BY created_at DESC LIMIT %s", (limit,)).fetchall()
+
+    def update_run(self, run_id: str, **fields: Any) -> None:
+        allowed = {"status", "pending_escalation", "final_answer", "error", "step_count"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"unknown run fields: {sorted(unknown)}")
+        assignments = ", ".join(f"{name} = %({name})s" for name in fields)
+        params = {name: Jsonb(value) if name == "pending_escalation" and value is not None else value
+                  for name, value in fields.items()}
+        params["id"] = run_id
+        with self.pool.connection() as conn:
+            conn.execute(f"UPDATE runs SET {assignments}, updated_at = now() WHERE id = %(id)s", params)
+
+    def runs_needing_recovery(self) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT id, status FROM runs WHERE status IN ('queued', 'running') ORDER BY created_at"
+            ).fetchall()
+
+    # Decisions ------------------------------------------------------------------------------------------
+    def record_decision(
+        self, *, run_id: str, escalation_id: str, decision: str, reviewer: str, comment: str
+    ) -> dict[str, Any]:
+        """Store a reviewer decision once, only for the escalation that is currently pending."""
+        with self.pool.connection() as conn, conn.transaction():
+            run = conn.execute("SELECT * FROM runs WHERE id = %s FOR UPDATE", (run_id,)).fetchone()
+            if run is None:
+                raise KeyError(run_id)
+            pending = run["pending_escalation"] or {}
+            if run["status"] != "awaiting_approval" or pending.get("id") != escalation_id:
+                raise DecisionConflict(
+                    f"run {run_id} is {run['status']} and its pending escalation is {pending.get('id')!r}"
+                )
+            inserted = conn.execute(
+                """
+                INSERT INTO escalation_decisions (escalation_id, run_id, kind, decision, reviewer, comment)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (escalation_id) DO NOTHING
+                RETURNING *
+                """,
+                (escalation_id, run_id, pending.get("kind", "unknown"), decision, reviewer, comment),
+            ).fetchone()
+            if inserted is None:
+                raise DecisionConflict(f"escalation {escalation_id} was already decided")
+            conn.execute("UPDATE runs SET status = 'queued', updated_at = now() WHERE id = %s", (run_id,))
+            self._audit(conn, run_id, f"reviewer:{reviewer}", "approval_decided",
+                        {"escalation_id": escalation_id, "decision": decision, "comment": comment,
+                         "kind": pending.get("kind")})
+            return inserted
+
+    def get_decision(self, escalation_id: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT * FROM escalation_decisions WHERE escalation_id = %s", (escalation_id,)
+            ).fetchone()
+
+    def mark_decision_applied(self, escalation_id: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE escalation_decisions SET applied_at = coalesce(applied_at, now()) WHERE escalation_id = %s",
+                (escalation_id,),
+            )
+
+    def list_decisions(self, run_id: str) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT * FROM escalation_decisions WHERE run_id = %s ORDER BY decided_at", (run_id,)
+            ).fetchall()
+
+    # Celery task idempotency ----------------------------------------------------------------------------
+    def task_is_done(self, key: str) -> bool:
+        with self.pool.connection() as conn:
+            row = conn.execute("SELECT status FROM task_executions WHERE idempotency_key = %s", (key,)).fetchone()
+            return row is not None and row["status"] == "done"
+
+    def task_started(self, key: str, run_id: str, task_name: str) -> int:
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO task_executions (idempotency_key, run_id, task_name, status)
+                VALUES (%s, %s, %s, 'started')
+                ON CONFLICT (idempotency_key) DO UPDATE
+                    SET attempts = task_executions.attempts + 1, started_at = now()
+                RETURNING attempts
+                """,
+                (key, run_id, task_name),
+            ).fetchone()
+            return int(row["attempts"])
+
+    def task_done(self, key: str, outcome: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE task_executions SET status = 'done', outcome = %s, finished_at = now() "
+                "WHERE idempotency_key = %s",
+                (outcome, key),
+            )
+
+    # Audit log --------------------------------------------------------------------------------------------
+    @staticmethod
+    def _audit(conn: Any, run_id: str | None, actor: str, event: str, data: dict[str, Any]) -> None:
+        conn.execute(
+            "INSERT INTO audit_log (run_id, actor, event, data, trace_id) VALUES (%s, %s, %s, %s, %s)",
+            (run_id, actor, event, Jsonb(data), current_trace_id()),
+        )
+
+    def audit(self, run_id: str | None, actor: str, event: str, data: dict[str, Any] | None = None) -> None:
+        with self.pool.connection() as conn:
+            self._audit(conn, run_id, actor, event, data or {})
+
+    def list_audit(self, run_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT id, ts, actor, event, data, trace_id FROM audit_log WHERE run_id = %s ORDER BY id LIMIT %s",
+                (run_id, limit),
+            ).fetchall()
+
+    def list_tool_executions(self, run_id: str) -> list[dict[str, Any]]:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT tool_call_id, tool_name, arguments, status, result, executions, replays, created_at, "
+                "completed_at FROM tool_executions WHERE run_id = %s ORDER BY created_at",
+                (run_id,),
+            ).fetchall()
+
+    # API tokens -------------------------------------------------------------------------------------------
+    @staticmethod
+    def hash_token(token: str) -> str:
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    def create_token(self, username: str, role: str) -> str:
+        token = secrets.token_urlsafe(32)
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO api_tokens (token_hash, username, role) VALUES (%s, %s, %s)",
+                (self.hash_token(token), username, role),
+            )
+        return token
+
+    def resolve_token(self, token: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT username, role FROM api_tokens WHERE token_hash = %s AND revoked_at IS NULL",
+                (self.hash_token(token),),
+            ).fetchone()
