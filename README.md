@@ -7,7 +7,8 @@ survive worker crashes and full restarts without repeating side effects.
 
 Stack: Python 3.14, LangGraph 1.3 (`StateGraph`, `interrupt()`, `Command(resume=...)`, `PostgresSaver`), OpenAI
 Responses API and Anthropic Messages API behind one provider interface, PostgreSQL 18, ChromaDB 1.5, Redis 8 and
-Celery 5.7, FastAPI, Streamlit, OpenTelemetry with Jaeger.
+Celery 5.7, FastAPI, Streamlit, OpenTelemetry with Jaeger. Reviewers can add more providers (OpenRouter, Groq,
+Mistral, Ollama and other OpenAI-compatible servers) from the console; see [API connections](#api-connections).
 
 * Design (state machine, persistence, crash safety): [docs/design.md](docs/design.md)
 * Threat review against the OWASP Top 10 for LLM Applications: [docs/threat-model.md](docs/threat-model.md)
@@ -49,6 +50,7 @@ flowchart LR
     W -->|LangGraph + PostgresSaver checkpoints, tool ledger| PG
     W -->|knowledge + memory| C[(ChromaDB)]
     W -->|Responses API / Messages API, or cassettes in replay mode| LLM[OpenAI / Anthropic]
+    W -->|Chat Completions, keys from saved connections| EXT[OpenRouter / Groq / Ollama / ...]
     W -->|OTLP spans| J[Jaeger]
 ```
 
@@ -101,10 +103,19 @@ tests if needed). No API keys are needed: the stack replays recorded LLM respons
 
 ```bash
 docker compose up -d --build --wait
-docker compose exec api python -m athena.cli create-token --username alice --role reviewer
 ```
 
-The second command prints a token once. Open the console at <http://127.0.0.1:8501> and paste it.
+Open the console at <http://127.0.0.1:8501>. It signs you in on its own as `owner`, a reviewer (set
+`ATHENA_CONSOLE_USERNAME` to change the name). The migrate job keeps that account's token in the private
+`athenaconsole` volume, which only the migrate job and the console mount, so nobody pastes a token. Anyone who can
+open the console uses this account, which is why every port is bound to 127.0.0.1.
+
+The API still requires a bearer token on every request. For scripts, or for more users with their own names and
+roles, issue tokens with the CLI (each is printed once):
+
+```bash
+docker compose exec api python -m athena.cli create-token --username alice --role reviewer
+```
 
 ### The console
 
@@ -112,19 +123,50 @@ The console is laid out like ChatGPT: each run is a conversation with the agents
 
 ![The console home](docs/screenshots/home.png)
 
-* **Sidebar:** New run, search, runs waiting for review, history grouped by day, and an account menu with Settings
-  and Sign out.
-* **New run:** type the task in the composer; pick the provider and step budget under it. In replay mode the
-  suggestion "EU checkout payment timeouts" starts the one task the recordings can answer.
+* **Sidebar:** New run, search, runs waiting for review, history grouped by day, and an account menu with Settings,
+  API connections (and Sign out when you signed in with a pasted token).
+* **New run:** type the task in the composer; pick the model and step budget under it. The model dropdown lists
+  the built-in OpenAI and Anthropic models and every model of your verified API connections; **Add API** next to it
+  opens the API connections settings. In replay mode the suggestion "EU checkout payment timeouts" starts the one
+  task the recordings can answer.
 * **A run:** your task, then ATHENA's turns (a collapsed list of steps, the specialist's report, and a card for
   each proposed action with every argument), your decisions, and the final answer. When a run needs a decision, a
   review bar offers Approve and Reject, with a confirmation step by default.
-* **Settings** (account menu): auto-refresh, relative or absolute times, history length, provider for new runs,
-  decision confirmation; your account and role; and the server's read-only configuration. Preferences are saved
-  to your account.
+* **Settings** (account menu) has four tabs: **API connections** (below); **Preferences** (auto-refresh, relative
+  or absolute times, history length, built-in model preselected for new runs, decision confirmation), saved to
+  your account; **Account** (your name and role); and **System** (the server's read-only configuration).
 
 Light and dark themes follow the OS setting; switch in the ⋮ menu. Design notes and more screenshots:
 [docs/ui.md](docs/ui.md).
+
+### API connections
+
+Settings → **API connections** (also **Add API** on the home screen) lists the built-in providers and your saved
+connections, each with a status badge. Reviewers can add one:
+
+1. Pick a provider tile: OpenAI, Anthropic, Kiro, OpenRouter, Groq, Mistral, Together AI, DeepSeek, xAI, Ollama,
+   or Other (any OpenAI-compatible Chat Completions server). Each tile fills in the endpoint and links to the page
+   where you get a key.
+2. Paste the API key (and the base URL for Ollama and Other) and press **Verify**. ATHENA calls the provider's
+   model list with the key. A green **Connected · N models** badge means the key works; a red badge says why it
+   did not, for example a rejected key, a URL that does not answer, or rate limiting.
+3. **Save connection** is enabled only after a successful Verify of the same details. The connection's models then
+   appear in the home screen's model dropdown for everyone; a saved connection can be verified again or removed.
+
+![Verified connection](docs/screenshots/connection-verified.png)
+
+Providers on the Chat Completions API must support function tools, because the agents work through tool calls.
+For OpenRouter, ATHENA lists only models whose `supported_parameters` include `tools`. To reach a server on the
+Docker host (Ollama, LM Studio, vLLM), use `host.docker.internal` instead of `localhost`.
+
+**Kiro can connect but cannot run tasks.** Kiro has no public model API for tool-calling agents: Kiro API keys
+(`ksk_...`) only sign in the Kiro CLI, and the Kiro Crew gateway (`kirocrew gateway`, `http://localhost:5476/v1`,
+bearer token from `kirocrew token --bearer`) answers requests that carry function tools with
+`422 capability_unavailable`. ATHENA verifies a Kiro Crew gateway and lists its agents, marks the connection
+"cannot run ATHENA tasks", leaves it out of the model dropdown, and `POST /runs` refuses it with 422.
+
+Connection models always call the provider, also when `ATHENA_LLM_MODE=replay`; the home screen shows a **Live**
+badge for them. Keys are encrypted at rest; see [Assumptions](#assumptions) 18 to 21.
 Runs can also be started through the API:
 
 ```bash
@@ -139,8 +181,12 @@ the real providers, put `ATHENA_LLM_MODE=live` and `OPENAI_API_KEY` / `ANTHROPIC
 
 Other endpoints: `GET /runs`, `GET /runs/{id}` (escalation, tool ledger, audit timeline), `POST /runs/{id}/decision`
 (`reviewer` role), `GET /me` and `PUT /me/preferences` (console preferences), `GET /config` (non-secret server
-settings). `POST /runs` also accepts `provider` and `max_steps` (up to the server's limit). Traces: Jaeger UI at
-<http://127.0.0.1:16686>, service `athena-worker`, tag `athena.run_id`.
+settings), `GET /models` (every model a run can use), `GET /providers` (the provider presets) and `GET /connections`.
+Managing API connections needs the `reviewer` role: `POST /connections/test` (Verify without saving),
+`POST /connections`, `POST /connections/{id}/verify`, `DELETE /connections/{id}` (409 while active runs use it).
+Responses never include a stored key, only its last four characters. `POST /runs` also accepts `provider`,
+`model_ref` (a `ref` from `GET /models`, such as `connection:<id>/<model>`) and `max_steps` (up to the server's
+limit). Traces: Jaeger UI at <http://127.0.0.1:16686>, service `athena-worker`, tag `athena.run_id`.
 
 ## Running the checks
 
@@ -148,11 +194,12 @@ All checks run with the stack up (`docker compose up -d --build --wait`) and use
 
 | Check | Command | What it asserts |
 | --- | --- | --- |
-| Everything | `uv run pytest` | All checks below, the console tests and unit tests (110 tests) |
+| Everything | `uv run pytest` | All checks below, the console tests and unit tests (157 tests) |
 | Crash-resume | `uv run pytest tests/integration/test_crash_resume.py` | A worker is SIGKILLed after `create_ticket` committed and before the checkpoint; after restart the run resumes from the last checkpoint (new checkpoint's parent is the pre-crash one), each tool has exactly one committed execution, `create_ticket` was served from the ledger, no LLM step ran twice |
 | Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; open each from the sidebar and approve one and reject the other with the console's buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth and roles enforced |
 | Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: bad tokens are refused and sign-out works; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; requesters see the review but no Approve / Reject; sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |
 | Provider parity | `uv run pytest tests/unit/test_provider_parity.py` | The same scenario through the OpenAI and Anthropic adapters (real SDKs, vcrpy cassettes) yields the identical normalized tool-call sequence (no stack needed) |
+| API connections | `uv run pytest tests/integration/test_connections_api.py` | Against a local fake OpenAI-compatible server: Verify reports a good and a wrong key without saving; a saved connection's models appear in `GET /models` and a run on one completes the full scenario, approval included; a revoked key shows as failed after Verify; names are unique; a Kiro Crew gateway connects but runs on it are refused; internal and metadata URLs are refused; requesters cannot manage connections; the console flow (tile, Verify, green badge, Save, dropdown) works through `AppTest` |
 | Fresh clone | `git clone <repo> athena && cd athena && docker compose up -d --build --wait && uv run pytest` | The full suite passes from a clean checkout |
 
 Other tests: `tests/integration/test_tracing_and_ledger.py` checks that Jaeger holds a span for every LLM call,
@@ -197,6 +244,9 @@ All settings are environment variables (`src/athena/config.py`); Compose reads `
 | `ATHENA_API_URL` (console) | `http://api:8000` in Compose | Where the console calls the API |
 | `ATHENA_PUBLIC_API_URL`, `ATHENA_TRACES_URL` (console) | the host-port URLs | Links shown in Settings, as the browser reaches them |
 | `ATHENA_FAULT_HOLD_AFTER_TOOL` | unset | Test hook for the crash check: pause after this tool commits |
+| `ATHENA_SECRETS_KEY` | unset: the key in `/var/lib/athena-secrets/fernet.key` | Fernet key that encrypts API keys saved in the console. The `migrate` job creates the key file in the `athenasecrets` volume on first start; set this variable to manage the key yourself (`python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`) |
+| `ATHENA_CONNECTION_TIMEOUT_S` | `15` | Time limit for Verify requests to a provider |
+| `ATHENA_INTERNAL_HOSTS` | the Compose service names | Hosts whose addresses a connection's base URL may not resolve to |
 
 ## Assumptions
 
@@ -210,7 +260,9 @@ Decisions made without asking, as instructed:
    `idempotency_key` to the external API.
 3. **Reviewers and authentication**: users with the `reviewer` role decide escalations; `requester` users can
    start and view runs. Authentication is a per-user bearer token issued by `python -m athena.cli create-token`,
-   stored as a SHA-256 hash. No SSO.
+   stored as a SHA-256 hash. No SSO. Under Docker Compose the console signs itself in with a reviewer token the
+   migrate job keeps for `ATHENA_CONSOLE_USERNAME` (default `owner`), so everyone who can open the console shares
+   that account; outside Compose (`ATHENA_CONSOLE_TOKEN_FILE` unset) it asks for a token.
 4. **Deployment target**: local only, Docker Compose, every port bound to 127.0.0.1.
 5. **Rejecting stops the run.** The agent does not re-plan after a rejection. Approving a step-limit escalation
    grants another `max_steps` LLM calls.
@@ -236,8 +288,22 @@ Decisions made without asking, as instructed:
 15. **Tracing** goes to Jaeger with in-memory storage, so traces are lost when Jaeger restarts. Spans hold metadata
     only; the normalized text and tool calls of every LLM response are kept in `audit_log`.
 16. **Console preferences are stored per user in PostgreSQL** (`user_preferences`), so they follow the user across
-    browsers. The token itself stays in the server-side Streamlit session only, so a reload asks for it again.
+    browsers. A pasted token stays in the server-side Streamlit session only, so a reload asks for it again (the
+    automatic console sign-in just signs in again).
 17. **OWASP review** uses the 2026 edition of the OWASP Top 10 for LLM Applications.
+18. **Kiro** is offered as a provider tile, but only as a Kiro Crew gateway connection that verifies and lists
+    agents; it cannot run tasks (see [API connections](#api-connections)). Unofficial proxies that reuse a Kiro IDE
+    login to reach Kiro's backend were not used.
+19. **Other providers** go through one Chat Completions adapter (`providers/chat_completions.py`), since OpenRouter,
+    Groq, Mistral, Together AI, DeepSeek, xAI and Ollama all serve that API with function tools. Models are not
+    tested for tool-calling quality; a model that does not follow the tool schemas produces invalid turns, and two
+    in a row escalate to a reviewer.
+20. **Saved API keys** are encrypted with Fernet (`cryptography`) in PostgreSQL. Only the `migrate`, `api` and
+    `worker` containers can read the encryption key; the console never sees a stored key. Connections are shared by
+    all users of the server, and only reviewers can add, verify or remove them.
+21. **Connection models call the provider even in replay mode**, since nothing was recorded for them. Base URLs
+    must be http or https and may not point at loopback, link-local or ATHENA's own services; redirects are not
+    followed, and provider error bodies are never shown.
 
 ## Dependency pins and API verification
 
@@ -255,7 +321,7 @@ Versions were checked against PyPI and Docker Hub on 2026-12-23 and are the late
 | pydantic / pydantic-settings | 2.14.4 / 2.16.4 | tenacity | 9.2.1 |
 | fastapi / uvicorn | 0.168.4 / 0.58.0 | streamlit | 1.69.0 |
 | vcrpy | 10.0.0 | opentelemetry-api / sdk / exporter-otlp-proto-http | 1.46.2 |
-| pytest / pytest-timeout | 9.2.0 / 2.4.0 | | |
+| pytest / pytest-timeout | 9.2.0 / 2.4.0 | cryptography | 51.0.1 |
 
 Images (tag and digest in `docker-compose.yml` and `Dockerfile`): `postgres:18.7-alpine3.25`,
 `redis:8.12.2-alpine`, `chromadb/chroma:1.5.9`, `jaegertracing/jaeger:2.23.0`, `python:3.14.11-slim-trixie`,
@@ -278,12 +344,15 @@ API facts confirmed in the installed versions before use (source introspection a
 ```
 src/athena/
   graph/        state schema, prompts, routing (conditional edges), nodes, builder
-  providers/    LLMProvider interface, OpenAI and Anthropic adapters, vcrpy replay, retries + spans
+  providers/    LLMProvider interface, OpenAI, Anthropic and Chat Completions adapters, model refs, vcrpy replay,
+                retries + spans
+  connections/  API connections: provider presets, URL guard, Verify probe, encrypted key store
   tools/        Pydantic tool schemas, untrusted-data envelope, idempotent executor (ledger)
   runner.py     advance_run logic (idempotent, lock-protected)
   worker.py     Celery app, task, recovery scan
   api.py        FastAPI
-  ui/           Streamlit console (chat layout): app.py, views/home.py + views/run.py, chat.py, theme in .streamlit/
+  ui/           Streamlit console (chat layout): app.py, views/home.py + views/run.py, chat.py, connections_ui.py,
+                theme in .streamlit/
   db.py, repository.py, memory.py, tracing.py, logging_setup.py, config.py, cli.py
 knowledge/      runbooks seeded into ChromaDB
 tests/unit/     no Docker needed

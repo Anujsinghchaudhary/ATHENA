@@ -86,20 +86,34 @@ def _account_menu() -> None:
         st.caption(f"Signed in as · {role}")
         st.text(user["username"])
         if st.button("Settings", key="open-settings", icon=":material/settings:", type="tertiary", width="stretch"):
-            settings_dialog()
-        if st.button("Sign out", key="sign-out", icon=":material/logout:", type="tertiary", width="stretch"):
+            settings_dialog("Preferences")
+        if st.button("API connections", key="open-connections", icon=":material/key:", type="tertiary",
+                     width="stretch"):
+            settings_dialog("API connections")
+        # The console signs automatic sessions straight back in, so signing out would do nothing.
+        if not session.is_automatic() and st.button("Sign out", key="sign-out", icon=":material/logout:",
+                                                    type="tertiary", width="stretch"):
             session.sign_out("You are signed out.")
             st.rerun()
 
 
 # Settings dialog -----------------------------------------------------------------------------------------
-@st.dialog("Settings", width="large")
-def settings_dialog() -> None:
+SETTINGS_TABS = ("API connections", "Preferences", "Account", "System")
+
+
+# on_dismiss="rerun": closing the dialog refreshes the page, so new connections appear in the model list.
+@st.dialog("Settings", width="large", on_dismiss="rerun")
+def settings_dialog(tab: str = "API connections") -> None:
     import os
 
+    from athena.ui import connections_ui
+
     prefs = session.prefs()
-    general, runs_tab, account, system = st.tabs(["General", "Runs and reviews", "Account", "System"])
+    connections_tab, general, account, system = st.tabs(list(SETTINGS_TABS), default=tab)
+    with connections_tab:
+        connections_ui.render()
     with general:
+        st.markdown("**Display**")
         st.segmented_control("Auto-refresh", [0, 5, 15, 30], format_func=lambda s: "Off" if s == 0 else f"{s} s",
                              default=prefs.refresh_seconds, key="pref_refresh", required=True,
                              help="How often an active run updates on its own.")
@@ -110,11 +124,27 @@ def settings_dialog() -> None:
                              default=prefs.page_size, key="pref_page_size", required=True,
                              help="How many runs the sidebar lists.")
         st.caption("Theme follows your system. Switch it in the ⋮ menu at the top right.")
-    with runs_tab:
-        st.segmented_control("Provider for new runs", ["server", "openai", "anthropic"],
+        st.markdown("**Runs and reviews**")
+        st.segmented_control("Built-in model preselected for new runs", ["server", "openai", "anthropic"],
                              format_func=lambda v: "Server default" if v == "server" else fmt.PROVIDERS[v],
                              default=prefs.default_provider, key="pref_provider", required=True)
         st.toggle("Confirm before approving or rejecting", value=prefs.confirm_decisions, key="pref_confirm")
+        st.divider(gap="small")
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            if st.button("Restore defaults", key="restore-defaults", type="tertiary"):
+                _save(UserPreferences(), "Preferences restored to the defaults.")
+            if st.button("Save preferences", key="save-preferences", type="primary"):
+                _save(
+                    UserPreferences(
+                        refresh_seconds=st.session_state["pref_refresh"],
+                        page_size=st.session_state["pref_page_size"],
+                        time_format=st.session_state["pref_time"],
+                        default_provider=st.session_state["pref_provider"],
+                        confirm_decisions=st.session_state["pref_confirm"],
+                        default_view=prefs.default_view,
+                    ),
+                    "Preferences saved.",
+                )
     with account:
         user = session.user()
         st.caption("Signed in as")
@@ -126,7 +156,11 @@ def settings_dialog() -> None:
         else:
             st.badge("Requester", icon=":material/person:", color="blue")
             st.caption("Can start and view runs. Decisions need a reviewer.")
-        st.caption("Your token is kept only in this browser session on the server. Reloading the page signs you out.")
+        if session.is_automatic():
+            st.caption("The console signs you in on its own. Anyone who can open this console uses this account.")
+        else:
+            st.caption("Your token is kept only in this browser session on the server. "
+                       "Reloading the page signs you out.")
     with system:
         try:
             with session.api() as api:
@@ -155,22 +189,7 @@ def settings_dialog() -> None:
                 if public_api := os.environ.get("ATHENA_PUBLIC_API_URL"):
                     st.link_button("API reference", f"{public_api.rstrip('/')}/docs", icon=":material/api:")
 
-    st.divider(gap="small")
-    with st.container(horizontal=True, horizontal_alignment="right"):
-        if st.button("Restore defaults", key="restore-defaults", type="tertiary"):
-            _save(UserPreferences(), "Preferences restored to the defaults.")
-        if st.button("Save", key="save-preferences", type="primary"):
-            _save(
-                UserPreferences(
-                    refresh_seconds=st.session_state["pref_refresh"],
-                    page_size=st.session_state["pref_page_size"],
-                    time_format=st.session_state["pref_time"],
-                    default_provider=st.session_state["pref_provider"],
-                    confirm_decisions=st.session_state["pref_confirm"],
-                    default_view=prefs.default_view,
-                ),
-                "Preferences saved.",
-            )
+
 
 
 def _save(preferences: UserPreferences, message: str) -> None:

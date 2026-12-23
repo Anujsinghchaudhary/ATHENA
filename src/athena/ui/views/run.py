@@ -36,7 +36,7 @@ with st.container(horizontal=True, vertical_alignment="center", key="run-header"
     st.space("stretch")
     with st.popover("Details", icon=":material/info:", key="run-details"):
         st.caption("Provider")
-        st.text(f"{fmt.PROVIDERS.get(detail['provider'], detail['provider'])} · {detail['model']}")
+        st.text(f"{fmt.provider_label(detail['provider'])} · {detail['model']}")
         st.caption("Progress")
         st.progress(min(detail["step_count"] / max(detail["max_steps"], 1), 1.0),
                     text=f"{detail['step_count']} of {detail['max_steps']} LLM steps per approval")

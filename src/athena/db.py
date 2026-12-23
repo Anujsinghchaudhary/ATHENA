@@ -134,6 +134,29 @@ SCHEMA: list[str] = [
         updated_at timestamptz NOT NULL DEFAULT now()
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS provider_connections (
+        id uuid PRIMARY KEY,
+        preset text NOT NULL,
+        name text NOT NULL,
+        base_url text NOT NULL,
+        api_key_encrypted text,
+        api_key_hint text NOT NULL DEFAULT '',
+        status text NOT NULL CHECK (status IN ('connected', 'failed')),
+        status_detail text NOT NULL DEFAULT '',
+        models jsonb NOT NULL DEFAULT '[]'::jsonb,
+        created_by text NOT NULL,
+        verified_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    # The model list shows connections by name, so two with the same name would be indistinguishable.
+    "CREATE UNIQUE INDEX IF NOT EXISTS provider_connections_name_key ON provider_connections (lower(name))",
+    # Runs can use a connection: provider is then the connection's preset (groq, ollama, ...).
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS connection_id uuid REFERENCES provider_connections (id)",
+    "ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_provider_check",
+    "ALTER TABLE runs ADD CONSTRAINT runs_provider_check CHECK (provider ~ '^[a-z][a-z0-9_]{1,40}$')",
 ]
 
 

@@ -66,7 +66,7 @@ def test_sign_in_rejects_a_bad_token_and_signs_out(fresh_reviewer):
 def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
     name, token = fresh_reviewer
     at = console(token)
-    at.segmented_control(key="composer_provider").set_value("anthropic")
+    at.selectbox(key="composer_model").set_value("anthropic")
     at.slider(key="composer_steps").set_value(10)
     at.chat_input(key="composer").set_value(SAMPLE_TASK).run()
     assert not at.exception, at.exception
@@ -129,7 +129,7 @@ def test_preferences_are_saved_per_user_and_apply_on_the_next_sign_in(fresh_revi
                                      "default_provider": "anthropic"}
 
     again = console(token)  # a new browser session
-    assert again.segmented_control(key="composer_provider").value == "anthropic"
+    assert again.selectbox(key="composer_model").value == "anthropic"  # the preferred provider is preselected
     open_settings(again)
     assert again.toggle(key="pref_confirm").value is False
     again.button(key="restore-defaults").click().run()

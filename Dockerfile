@@ -12,7 +12,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH=/opt/venv/bin:$PATH
 
 COPY --from=uv /uv /usr/local/bin/uv
-RUN useradd --create-home --uid 10001 athena
+RUN useradd --create-home --uid 10001 athena \
+    && install -d -m 0700 -o athena -g athena /var/lib/athena-secrets /var/lib/athena-console
 WORKDIR /app
 
 # Dependencies first (cached layer), exactly as pinned in uv.lock.

@@ -301,3 +301,28 @@ def steps_label(events: list[dict[str, Any]], working: bool) -> str:
     if tools:
         parts.append(f"{tools} tool call{'s' if tools != 1 else ''}")
     return ("Working · " if working else "Worked through ") + " · ".join(parts)
+
+# Providers and models ----------------------------------------------------------------------------------
+def provider_label(key: str) -> str:
+    from athena.connections.catalog import BY_KEY
+
+    preset = BY_KEY.get(key)
+    return preset.label if preset else PROVIDERS.get(key, key)
+
+
+def model_label(option: dict[str, Any]) -> str:
+    """'Groq · llama-4' for the model dropdown. Labels render a Markdown subset, so ':' (which starts Streamlit
+    icon and color directives) is shown as the look-alike '∶'; ids were already limited to safe characters."""
+    model = str(option.get("model", "")).replace(":", "∶")
+    source = safe_label(str(option.get("provider_label", "")), 30)
+    suffix = " (default)" if option.get("default") else ""
+    return f"{source} · {model}{suffix}"
+
+
+def status_dot(status: str) -> tuple[str, str, str]:
+    """(label, icon, color) for a connection status."""
+    if status == "connected":
+        return "Connected", ":material/check_circle:", "green"
+    if status == "failed":
+        return "Not connected", ":material/error:", "red"
+    return "Not verified", ":material/radio_button_unchecked:", "gray"

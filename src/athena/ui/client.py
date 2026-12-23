@@ -76,14 +76,44 @@ class AthenaApi:
         return self._request("GET", f"/runs/{run_id}")
 
     def create_run(
-        self, task: str, *, provider: str | None, max_steps: int | None, idempotency_key: str
+        self, task: str, *, model_ref: str | None, max_steps: int | None, idempotency_key: str
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"task": task}
-        if provider:
-            body["provider"] = provider
+        if model_ref:
+            body["model_ref"] = model_ref
         if max_steps:
             body["max_steps"] = max_steps
         return self._request("POST", "/runs", json=body, headers={"Idempotency-Key": idempotency_key})
+
+    # Models and provider connections ----------------------------------------------------------------------
+    def models(self) -> dict[str, Any]:
+        return self._request("GET", "/models")
+
+    def providers(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/providers")
+
+    def connections(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/connections")
+
+    def test_connection(self, preset: str, base_url: str, api_key: str) -> dict[str, Any]:
+        return self._request("POST", "/connections/test",
+                             json={"preset": preset, "base_url": base_url, "api_key": api_key}, timeout=40)
+
+    def create_connection(self, preset: str, name: str, base_url: str, api_key: str) -> dict[str, Any]:
+        return self._request("POST", "/connections",
+                             json={"preset": preset, "name": name, "base_url": base_url, "api_key": api_key},
+                             timeout=40)
+
+    def verify_connection(self, connection_id: str) -> dict[str, Any]:
+        return self._request("POST", f"/connections/{connection_id}/verify", timeout=40)
+
+    def delete_connection(self, connection_id: str) -> None:
+        try:
+            response = self._client.delete(f"/connections/{connection_id}")
+        except httpx2.HTTPError as exc:
+            raise ApiUnavailable(f"cannot reach the ATHENA API at {self.base_url} ({type(exc).__name__})") from exc
+        if response.status_code >= 400:
+            raise ApiError(response.status_code, _detail(response))
 
     def decide(self, run_id: str, escalation_id: str, decision: str, comment: str) -> dict[str, Any]:
         return self._request(
