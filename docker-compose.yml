@@ -24,6 +24,9 @@ x-athena-env: &athena-env
   ATHENA_BROKER_VISIBILITY_TIMEOUT_S: ${ATHENA_BROKER_VISIBILITY_TIMEOUT_S:-1200}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ATHENA_SECRETS_KEY: ${ATHENA_SECRETS_KEY:-}
+  # Provider URLs that resolve to these services are refused (server-side request forgery guard).
+  ATHENA_INTERNAL_HOSTS: postgres,redis,chromadb,jaeger,api,worker,ui
 
 x-athena-service: &athena-service
   build:
@@ -31,6 +34,9 @@ x-athena-service: &athena-service
   image: athena:local
   pull_policy: build
   restart: unless-stopped
+  # Encryption key for API keys added in the console (created by migrate unless ATHENA_SECRETS_KEY is set).
+  volumes:
+    - athenasecrets:/var/lib/athena-secrets
 
 services:
   postgres:
@@ -94,7 +100,13 @@ services:
   migrate:
     <<: *athena-service
     command: ["python", "-m", "athena.cli", "migrate"]
-    environment: *athena-env
+    environment:
+      <<: *athena-env
+      ATHENA_CONSOLE_USERNAME: ${ATHENA_CONSOLE_USERNAME:-owner}
+    # Also writes the console's sign-in token (see athena.console_token).
+    volumes:
+      - athenasecrets:/var/lib/athena-secrets
+      - athenaconsole:/var/lib/athena-console
     restart: "no"
     depends_on:
       postgres:
@@ -152,8 +164,13 @@ services:
     <<: *athena-service
     command: ["streamlit", "run", "src/athena/ui/app.py", "--server.port=8501", "--server.address=0.0.0.0",
               "--server.headless=true", "--browser.gatherUsageStats=false"]
+    # The console never decrypts API keys, so it gets no access to the encryption key. It reads only its own
+    # sign-in token, so people who open the console are signed in without pasting one.
+    volumes:
+      - athenaconsole:/var/lib/athena-console:ro
     environment:
       ATHENA_API_URL: http://api:8000
+      ATHENA_CONSOLE_TOKEN_FILE: /var/lib/athena-console/console.token
       # Links shown in Settings, as the browser reaches them.
       ATHENA_PUBLIC_API_URL: http://127.0.0.1:${ATHENA_API_PORT:-8000}
       ATHENA_TRACES_URL: http://127.0.0.1:${ATHENA_JAEGER_PORT:-16686}/search?service=athena-worker
@@ -172,3 +189,5 @@ volumes:
   pgdata:
   redisdata:
   chromadata:
+  athenasecrets:
+  athenaconsole:

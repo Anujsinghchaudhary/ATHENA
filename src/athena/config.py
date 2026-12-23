@@ -73,6 +73,16 @@ class Settings(BaseSettings):
 
     # UI
     api_url: str = "http://localhost:8000"
+    # The console signs itself in with this account, so people never paste a token (see athena.console_token).
+    console_username: str = Field(default="owner", min_length=1, max_length=100)
+    console_token_file: Path = Path("/var/lib/athena-console/console.token")
+
+    # API connections added in the console
+    secrets_key: SecretStr | None = Field(
+        default=None, description="Fernet key for stored API keys. Unset: read secrets_key_file."
+    )
+    secrets_key_file: Path = Path("/var/lib/athena-secrets/fernet.key")
+    connection_timeout_s: float = 15.0
 
     # Fault injection for the crash-resume test. Unset in normal operation.
     fault_hold_after_tool: str | None = Field(

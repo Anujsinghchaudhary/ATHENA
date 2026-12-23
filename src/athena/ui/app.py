@@ -30,6 +30,12 @@ pages = [
 page = st.navigation(pages, position="hidden")
 
 if not session.signed_in():
-    sign_in.render()
-    st.stop()
+    if session.automatic_sign_in_configured():
+        problem = session.automatic_sign_in()
+        if problem:
+            sign_in.render_unavailable(problem)
+            st.stop()
+    else:
+        sign_in.render()
+        st.stop()
 page.run()

@@ -16,11 +16,19 @@ try:
     with session.api() as api:
         config = api.config()
         runs = api.runs(limit=500)
+        catalog = api.models()
 except ApiError as exc:
     session.handle_api_error(exc)
     st.stop()
 
 chat.sidebar(runs, current_id=None)
+
+# Model list: the server's providers first, then every model of every verified connection.
+options = {m["ref"]: m for m in catalog["models"] if m["available"]}
+preferred = config["default_provider"] if prefs.default_provider == "server" else prefs.default_provider
+if st.session_state.get("composer_model") not in options:  # first visit, or the connection was removed
+    st.session_state.pop("composer_model", None)
+default_ref = preferred if preferred in options else next(iter(options), None)
 
 if "composer_key" not in st.session_state:
     st.session_state["composer_key"] = uuid.uuid4().hex  # Idempotency-Key: a double submit starts one run
@@ -30,12 +38,15 @@ def start(task: str) -> None:
     task = task.strip()
     if not task:
         return
-    provider = st.session_state.get("composer_provider") or prefs.default_provider
+    model_ref = st.session_state.get("composer_model") or default_ref
+    if model_ref is None:
+        st.warning("No model is available. Add an API connection first.", icon=":material/key_off:")
+        return
     try:
         with session.api() as client:
             run = client.create_run(
                 task,
-                provider=None if provider == "server" else provider,
+                model_ref=model_ref,
                 max_steps=int(st.session_state.get("composer_steps") or config["max_steps"]),
                 idempotency_key=st.session_state["composer_key"],
             )
@@ -62,19 +73,28 @@ with st.container(key="home-hero"):
 
     prompt = st.chat_input("Describe an incident or a task", key="composer", max_chars=config["max_task_chars"])
 
-    with st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center"):
-        st.segmented_control(
-            "Provider", ["server", "openai", "anthropic"],
-            format_func=lambda v: f"Default ({fmt.PROVIDERS[config['default_provider']]})" if v == "server"
-            else fmt.PROVIDERS[v],
-            default=prefs.default_provider, key="composer_provider", required=True, label_visibility="collapsed",
+    with st.container(horizontal=True, horizontal_alignment="center", vertical_alignment="center",
+                      key="composer-bar"):
+        refs_in_order = list(options)
+        selected = st.selectbox(
+            "Model", refs_in_order, index=refs_in_order.index(default_ref) if default_ref in options else None,
+            format_func=lambda ref: fmt.model_label(options[ref]), key="composer_model",
+            label_visibility="collapsed", width=380, placeholder="No models: add an API connection",
+            help="Every model from the server and your verified API connections.",
         )
         with st.popover("Step budget", icon=":material/tune:", key="composer-options"):
             st.slider("LLM calls before asking a reviewer to continue", 2, config["max_steps"], config["max_steps"],
                       key="composer_steps")
-        if config["llm_mode"] == "replay":
-            st.badge("Replay mode", icon=":material/replay:", color="violet",
-                     help="Model responses come from recordings, so only the recorded task gets answers.")
+        if st.button("Add API", key="home-add-api", icon=":material/add_link:", type="tertiary",
+                     help="Connect OpenAI, Anthropic, Groq, OpenRouter, Ollama and more."):
+            chat.settings_dialog("API connections")
+        chosen = options.get(selected or "")
+        if chosen and chosen["source"] == "server" and catalog["llm_mode"] == "replay":
+            st.badge("Replay", icon=":material/replay:", color="violet",
+                     help="Built-in models answer from recordings, so only the recorded task gets answers. "
+                     "Models from your API connections always call the provider.")
+        elif chosen and chosen["source"] == "connection":
+            st.badge("Live", icon=":material/bolt:", color="green", help="Calls the provider with your API key.")
 
     st.space("small")
     st.caption("Try", text_alignment="center")

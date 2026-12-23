@@ -10,6 +10,16 @@ from athena.ui.components import ASSETS
 TOKEN_COMMAND = "docker compose exec api python -m athena.cli create-token --username <you> --role reviewer"
 
 
+def render_unavailable(problem: str) -> None:
+    """Shown when the console's automatic sign-in fails (for example while the API is still starting)."""
+    st.space("xxlarge")
+    st.image(str(ASSETS / "mark.svg"), width=56)
+    st.markdown("## ATHENA is not ready")
+    st.error(problem, icon=":material/cloud_off:")
+    if st.button("Try again", key="retry-sign-in", type="primary", icon=":material/refresh:"):
+        st.rerun()
+
+
 def render() -> None:
     notice = session.pop_notice()
     st.space("xxlarge")

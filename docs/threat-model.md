@@ -17,10 +17,12 @@ can create tickets and send notifications.
 | Model output (text, tool calls) | No | Provider adapters; validated before use |
 | Tool results, runbooks, past-run memory, specialist reports | No | Tool results inside the `untrusted_data` envelope |
 | Reviewer decision | Yes, for that escalation only | `POST /runs/{id}/decision`, `reviewer` role |
-| Secrets (API keys, database password) | n/a | Environment variables only |
+| Secrets (database password, built-in provider keys) | n/a | Environment variables only |
+| API connections (provider, base URL, API key) | Partly: entered by a `reviewer`, but the URL and the provider's replies are untrusted | `POST /connections/test`, `POST /connections`; keys are stored encrypted |
 
 The side-effect channels are the `tickets` table and the `notifications` outbox. Nothing else the agents can
-reach changes state outside the run.
+reach changes state outside the run. API connections add one more outbound channel, the HTTP calls ATHENA makes
+to a provider a reviewer configured; see [API connections](#api-connections) at the end.
 
 ## LLM01 Prompt injection (2025: LLM01)
 
@@ -65,6 +67,10 @@ Residual risk: all components share one PostgreSQL role. A separate role per com
 * API keys and the database password are read from environment variables into `SecretStr` and are never placed
   in prompts. A logging filter redacts their values from every log record and traceback
   (`athena.logging_setup`). vcrpy cassettes are stored without `authorization` or `x-api-key` headers.
+* Keys saved as API connections are encrypted with Fernet before they reach PostgreSQL. The Fernet key lives in
+  `ATHENA_SECRETS_KEY` or in a file on the `athenasecrets` volume (mode 600), which only the `migrate`, `api` and
+  `worker` containers mount; the console container does not. No endpoint returns a stored key, only its last four
+  characters, and only the worker and the re-verify endpoint decrypt it.
 * Reviewer tokens are random 256-bit values shown once by the CLI; only their SHA-256 hash is stored.
 * Spans carry metadata (model, token counts, tool names), not prompt or tool content.
 * Every host port binds to 127.0.0.1.
@@ -120,3 +126,21 @@ text treated as untrusted. Residual risk: no per-document access control; any ag
 Model output is never executed or interpolated: tool arguments are validated and passed to PostgreSQL as query
 parameters. The Streamlit console renders model output and tool data with `st.text`, `st.code` and `st.json`,
 never as Markdown or HTML, so injected content cannot add links or images that leak data when rendered.
+
+## API connections
+
+Reviewers can point ATHENA at any OpenAI-compatible server, so the base URL is the main new input. It is not
+an OWASP LLM Top 10 item but it is the risk the feature adds.
+
+| Risk | Control |
+| --- | --- |
+| Server-side request forgery: a base URL aimed at ATHENA's own services or the cloud metadata endpoint | `athena.connections.urls.normalize` allows only http and https; refuses credentials, query strings and fragments in the URL; refuses `localhost`, the Compose service names and any host that resolves to a loopback, link-local (169.254.0.0/16, including metadata), unspecified, multicast or reserved address, or to an address of a service in `ATHENA_INTERNAL_HOSTS`. The worker checks the URL again when it builds a connection's provider. Neither Verify nor run-time calls follow redirects (the SDKs would by default; `test_connection_providers_do_not_follow_redirects`). `test_internal_urls_are_refused` covers PostgreSQL, the API, loopback, metadata and `file://`. |
+| Reading internal responses through error messages | Verify reports fixed messages chosen by status code and never echoes the provider's response body. |
+| Key theft from the database or the console | Encrypted at rest (LLM02); the console never receives a stored key. |
+| A requester adding a provider that receives every run's prompts | Only `reviewer` users can test, add, re-verify or remove connections (`test_only_reviewers_manage_connections`). Every change is in `audit_log`. |
+| A model on a connection behaving worse than the built-in ones | It passes through the same allowlists, schemas, step budget and human approval (LLM03); a run on a connection completes the full approval scenario in `test_a_run_on_a_connected_provider_completes`. |
+
+Residual risks: DNS can change between the check and the request (DNS rebinding), and a provider on the Docker
+host (`host.docker.internal`) or on the local network is allowed on purpose, because Ollama and similar servers
+run there. Connection models call the provider even in replay mode, so prompts, including tool results, go to
+whichever provider a reviewer saved.

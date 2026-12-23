@@ -9,6 +9,7 @@ dependencies = [
     "anthropic==2.25.0",
     "celery[redis]==5.7.0",
     "chromadb-client==1.5.9",
+    "cryptography==51.0.1",
     "fastapi==0.168.4",
     "httpx2==2.18.1",
     "kombu==5.7.0",

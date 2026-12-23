@@ -78,11 +78,13 @@ class OpenAIResponsesProvider:
         reasoning_effort: str,
         timeout_s: float,
         http_client: httpx2.Client | None = None,
+        base_url: str | None = None,
     ) -> None:
         self.model = model
         self._reasoning_effort = reasoning_effort
         # max_retries=0: ResilientProvider owns the retry policy.
-        self._client = OpenAI(api_key=api_key, timeout=timeout_s, max_retries=0, http_client=http_client)
+        self._client = OpenAI(api_key=api_key, timeout=timeout_s, max_retries=0, http_client=http_client,
+                              base_url=base_url)
 
     def build_request(self, request: CompletionRequest) -> dict[str, Any]:
         return {

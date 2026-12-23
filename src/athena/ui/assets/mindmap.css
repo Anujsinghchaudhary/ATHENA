@@ -1,0 +1,46 @@
+/* Agent map (src/athena/ui/mindmap.py). Embedded in the SVG, which the console shows as an image, so the page's
+   CSS does not reach it. The node working now glows and the edge into it flows; every node also says its state
+   in words, and the status line under the map repeats it, so state never depends on color alone. */
+.mm-map { font-family: 'Segoe UI', Inter, system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif; }
+.mm-light { --mm-text: #1b1d24; --mm-muted: #5b5f6b; --mm-fill: #f4f5f8; --mm-line: #c9ccd6; --mm-accent: #4c5bd4;
+  --mm-done: #23854d; --mm-wait: #c56f00; --mm-fail: #d13438; }
+.mm-dark { --mm-text: #e7e8ee; --mm-muted: #a9adba; --mm-fill: #181b23; --mm-line: #3a3f4c; --mm-accent: #7b86f2;
+  --mm-done: #3fb872; --mm-wait: #f0a030; --mm-fail: #f06a6e; }
+
+.mm-node rect.mm-box { fill: var(--mm-fill); stroke: var(--mm-line); stroke-width: 1.25; }
+.mm-label { font-size: 13px; font-weight: 600; fill: var(--mm-text); }
+.mm-task { font-size: 11px; fill: var(--mm-muted); }
+.mm-tag { font-size: 10px; font-weight: 700; letter-spacing: 0.02em; fill: var(--mm-muted); }
+.mm-idle { opacity: 0.62; }
+.mm-root.mm-idle { opacity: 1; }
+.mm-root rect.mm-box { stroke: var(--mm-accent); stroke-opacity: 0.55; }
+
+.mm-done rect.mm-box { stroke: var(--mm-done); }
+.mm-done .mm-tag { fill: var(--mm-done); }
+.mm-failed rect.mm-box { stroke: var(--mm-fail); stroke-width: 2; }
+.mm-failed .mm-tag { fill: var(--mm-fail); }
+
+/* Working now: a pulsing halo, a bright border and a glowing name. */
+.mm-active rect.mm-box { stroke: var(--mm-accent); stroke-width: 2.5; }
+.mm-active .mm-label, .mm-active .mm-tag { fill: var(--mm-accent); }
+.mm-halo { fill: none; stroke-width: 7; opacity: 0.35; }
+.mm-active .mm-halo { stroke: var(--mm-accent); animation: mm-pulse 1.6s ease-in-out infinite; }
+.mm-active .mm-label { animation: mm-label-glow 1.6s ease-in-out infinite; }
+/* Waiting for a reviewer: the same halo in orange, slower. */
+.mm-waiting rect.mm-box { stroke: var(--mm-wait); stroke-width: 2.5; }
+.mm-waiting .mm-label, .mm-waiting .mm-tag { fill: var(--mm-wait); }
+.mm-waiting .mm-halo { stroke: var(--mm-wait); animation: mm-pulse 2.4s ease-in-out infinite; }
+
+.mm-edge { fill: none; stroke: var(--mm-line); stroke-width: 1.5; }
+.mm-edge-done { stroke: var(--mm-done); stroke-opacity: 0.7; }
+.mm-edge-active { stroke: var(--mm-accent); stroke-width: 2.25; stroke-dasharray: 7 5;
+  animation: mm-flow 0.9s linear infinite; }
+.mm-edge-waiting { stroke: var(--mm-wait); animation-duration: 2.4s; }
+
+@keyframes mm-pulse { 0%, 100% { opacity: 0.12; } 50% { opacity: 0.6; } }
+@keyframes mm-label-glow { 0%, 100% { opacity: 0.8; } 50% { opacity: 1; } }
+@keyframes mm-flow { to { stroke-dashoffset: -24; } }
+@media (prefers-reduced-motion: reduce) {
+  .mm-halo, .mm-active .mm-label, .mm-edge-active { animation: none; }
+  .mm-active .mm-halo, .mm-waiting .mm-halo { opacity: 0.45; }
+}

@@ -11,6 +11,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 from athena.config import ProviderName, Settings
+from athena.connections.store import ConnectionStore
 from athena.db import create_pool, run_lock
 from athena.graph import GraphDeps, compile_graph, initial_state, recursion_limit
 from athena.memory import ChromaMemory
@@ -19,7 +20,9 @@ from athena.providers import (
     PermanentProviderError,
     TransientProviderError,
     build_provider,
+    refs,
 )
+from athena.providers.factory import build_connection_provider
 from athena.repository import TERMINAL_STATUSES, Repository
 from athena.tools import PostgresToolExecutor, TransientToolError
 from athena.tracing import get_tracer, run_context
@@ -50,6 +53,7 @@ class Runtime:
         self.settings = settings
         self.pool = create_pool(settings, min_size=1, max_size=6, name="athena-worker")
         self.repo = Repository(self.pool)
+        self.connections = ConnectionStore(self.pool, settings)
         self.memory = ChromaMemory(settings)
         self.executor = PostgresToolExecutor(pool=self.pool, search=self.memory, settings=settings)
         self._providers: dict[str, LLMProvider] = {}
@@ -63,10 +67,22 @@ class Runtime:
         self.graph = compile_graph(deps, PostgresSaver(self.pool))
         self.runner = RunAdvancer(self)
 
-    def provider(self, name: str) -> LLMProvider:
-        if name not in self._providers:
-            self._providers[name] = build_provider(name, self.settings)  # type: ignore[arg-type]
-        return self._providers[name]
+    def provider(self, ref: str) -> LLMProvider:
+        """The provider for a run's model reference (see athena.providers.refs)."""
+        parsed = refs.parse(ref)
+        if isinstance(parsed, str):
+            if parsed not in self._providers:
+                self._providers[parsed] = build_provider(parsed, self.settings)  # type: ignore[arg-type]
+            return self._providers[parsed]
+        found = self.connections.credentials(parsed.connection_id)
+        if found is None:
+            raise PermanentProviderError("the run's provider connection was removed")
+        connection, api_key = found
+        # Rebuilt when the connection changes (re-verified, new models), cached otherwise.
+        cache_key = f"{ref}@{connection['updated_at']}"
+        if cache_key not in self._providers:
+            self._providers[cache_key] = build_connection_provider(connection, api_key, parsed.model, self.settings)
+        return self._providers[cache_key]
 
     def close(self) -> None:
         self.pool.close()
@@ -113,8 +129,11 @@ class RunAdvancer:
         snapshot = self.graph.get_state(config)
         decision: dict[str, Any] | None = None
         if not snapshot.values:
+            provider_ref = (
+                refs.connection_ref(str(run["connection_id"]), run["model"]) if run.get("connection_id") else run["provider"]
+            )
             graph_input: Any = initial_state(
-                run_id=run_id, task=run["task"], provider=run["provider"], max_steps=run["max_steps"]
+                run_id=run_id, task=run["task"], provider=provider_ref, max_steps=run["max_steps"]
             )
             event, data = "run_started", {"trigger": trigger}
         elif snapshot.interrupts:

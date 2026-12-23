@@ -6,7 +6,8 @@ import argparse
 import logging
 import sys
 
-from athena.config import get_settings
+from athena.config import Settings, get_settings
+from athena.console_token import ensure_console_token
 from athena.db import create_pool, migrate
 from athena.logging_setup import configure_logging
 from athena.repository import Repository
@@ -17,11 +18,28 @@ log = logging.getLogger("athena.cli")
 def _migrate(_: argparse.Namespace) -> int:
     settings = get_settings()
     migrate(settings)
+    if settings.secrets_key is None or not settings.secrets_key.get_secret_value():
+        from athena.connections.secrets import ensure_key_file
+
+        if ensure_key_file(settings.secrets_key_file):
+            log.info("created the encryption key for stored API keys at %s", settings.secrets_key_file)
+    _ensure_console_token(settings)
     from athena.memory import ChromaMemory  # imported here: loads the embedding model
 
     count = ChromaMemory(settings).seed_knowledge(settings.knowledge_dir)
     log.info("knowledge base seeded with %d documents", count)
     return 0
+
+
+def _ensure_console_token(settings: Settings) -> None:
+    """Issue the console's token if it is missing or no longer valid (the console signs in with it)."""
+    pool = create_pool(settings, min_size=1, max_size=1, name="athena-cli")
+    try:
+        issued = ensure_console_token(Repository(pool), settings.console_token_file, settings.console_username)
+    finally:
+        pool.close()
+    if issued:
+        log.info("issued the console token for %s at %s", settings.console_username, settings.console_token_file)
 
 
 def _create_token(args: argparse.Namespace) -> int:

@@ -34,18 +34,20 @@ class Repository:
         max_steps: int,
         created_by: str,
         idempotency_key: str | None,
+        connection_id: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Insert a run. Returns (run, created). A repeated Idempotency-Key returns the original run."""
         run_id = str(uuid.uuid4())
         with self.pool.connection() as conn:
             row = conn.execute(
                 """
-                INSERT INTO runs (id, task, provider, model, status, created_by, idempotency_key, max_steps)
-                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s)
+                INSERT INTO runs (id, task, provider, model, status, created_by, idempotency_key, max_steps,
+                                  connection_id)
+                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING *
                 """,
-                (run_id, task, provider, model, created_by, idempotency_key, max_steps),
+                (run_id, task, provider, model, created_by, idempotency_key, max_steps, connection_id),
             ).fetchone()
             if row is not None:
                 return row, True
