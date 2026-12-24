@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import httpx2
 import pytest
-from streamlit.testing.v1 import AppTest
 
 from athena.samples import SAMPLE_TASK
 from tests.support import stack
+from tests.support.console import open_console
 from tests.support.fake_provider import API_KEY, MODELS, FakeProvider
-from tests.support.paths import REPO_ROOT
 from tests.support.scenario import EXPECTED_LLM_CALLS, FINAL_ANSWER
-
-UI_SCRIPT = REPO_ROOT / "src" / "athena" / "ui" / "app.py"
 
 
 @pytest.fixture()
@@ -86,21 +82,13 @@ def test_connection_names_are_unique_ignoring_case(api, provider):
 def test_reverify_records_a_revoked_key(api, provider, db):
     connection = _add(api, provider.base_url).json()
     db.execute("UPDATE provider_connections SET api_key_encrypted = %s WHERE id = %s",
-               (_encrypt_in_api("revoked-key-0000"), connection["id"]))
+               (stack.encrypt_in_api("revoked-key-0000"), connection["id"]))
     outcome = api.client.post(f"/connections/{connection['id']}/verify", timeout=60).json()
     assert outcome["result"]["ok"] is False
     assert outcome["connection"]["status"] == "failed"
     assert outcome["connection"]["models"] == MODELS  # kept, but the connection no longer offers them
     assert not any(m["connection_id"] == connection["id"] for m in api.client.get("/models").json()["models"])
     api.client.delete(f"/connections/{connection['id']}")
-
-
-def _encrypt_in_api(plaintext: str) -> str:
-    return stack.compose(
-        "exec", "-T", "api", "python", "-c",
-        f"from athena.config import get_settings; from athena.connections.secrets import encrypt; "
-        f"print(encrypt(get_settings(), {plaintext!r}))",
-    ).strip().splitlines()[-1]
 
 
 def test_kiro_connects_but_cannot_run_tasks(api):
@@ -128,21 +116,21 @@ def test_internal_urls_are_refused(api, base_url, fragment):
     assert _add(api, base_url, key="k").status_code == 422
 
 
-def test_only_reviewers_manage_connections(requester_token, provider):
+def test_only_admins_share_connections_or_use_custom_urls(requester_token, provider):
     requester = stack.Api(requester_token)
-    assert requester.client.post("/connections", json={"preset": "custom", "base_url": provider.base_url,
-                                                        "api_key": API_KEY}).status_code == 403
-    assert requester.client.post("/connections/test", json={"preset": "groq", "api_key": "x"}).status_code == 403
+    custom = {"preset": "custom", "base_url": provider.base_url, "api_key": API_KEY}
+    assert requester.client.post("/connections", json=custom).status_code == 403
+    assert requester.client.post("/connections/test", json=custom).status_code == 403
+    # Refused before probing, so the server never calls Groq with this key.
+    shared = requester.client.post("/connections", json={"preset": "groq", "api_key": "x", "shared": True})
+    assert shared.status_code == 403 and "share" in shared.json()["detail"]
     assert requester.client.get("/models").status_code == 200
-    assert requester.client.get("/providers").status_code == 200
+    flags = {p["key"]: p["admin_only"] for p in requester.client.get("/providers").json()}
+    assert flags["custom"] and flags["ollama"] and flags["kiro"] and not flags["groq"]
 
 
 def test_console_adds_a_provider_with_verify_and_lists_its_models(reviewer_token, provider):
-    os.environ["ATHENA_API_URL"] = stack.api_url()
-    at = AppTest.from_file(str(UI_SCRIPT), default_timeout=60)
-    at.run()
-    at.text_input(key="sign_in_token").input(reviewer_token)
-    at.button(key="sign-in").click().run()
+    at = open_console(reviewer_token, timeout=60)
     at.button(key="home-add-api").click().run()  # opens Settings on the API connections tab
     at.button(key="tile-custom").click().run()
     name = f"Local fake {uuid.uuid4().hex[:4]}"
@@ -171,10 +159,7 @@ def test_console_adds_a_provider_with_verify_and_lists_its_models(reviewer_token
                              timeout=10).json()
     saved = next(c for c in connections if c["name"] == name)
     # A fresh page shows the new models in the composer's dropdown.
-    home = AppTest.from_file(str(UI_SCRIPT), default_timeout=60)
-    home.run()
-    home.text_input(key="sign_in_token").input(reviewer_token)
-    home.button(key="sign-in").click().run()
+    home = open_console(reviewer_token, timeout=60)
     dropdown = home.selectbox(key="composer_model")
     assert f"connection:{saved['id']}/fake-llm-1" in dropdown.options or any(
         "fake-llm-1" in o for o in dropdown.options)

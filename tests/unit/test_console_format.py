@@ -159,3 +159,12 @@ def test_conversation_splits_turns_at_reviews_and_decisions():
     assert len(turns[2]["events"]) == 3
     assert fmt.steps_label(turns[2]["events"], working=False) == "Worked through 1 step"
     assert fmt.conversation([]) == [{"role": "assistant", "events": [], "escalation": None}]
+
+
+def test_model_label_marks_shared_connections_only():
+    own = {"provider_label": "Groq", "model": "llama-4", "source": "connection", "shared": False}
+    shared = {**own, "shared": True}
+    server = {"provider_label": "OpenAI", "model": "gpt", "source": "server", "shared": True, "default": True}
+    assert fmt.model_label(own) == "Groq · llama-4"
+    assert fmt.model_label(shared) == "Groq · llama-4 (shared)"
+    assert fmt.model_label(server) == "OpenAI · gpt (default)"

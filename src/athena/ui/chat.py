@@ -13,7 +13,7 @@ import streamlit as st
 
 from athena.preferences import UserPreferences
 from athena.ui import format as fmt
-from athena.ui import session
+from athena.ui import session, sign_in
 from athena.ui.client import ApiError
 from athena.ui.components import ASSETS, timezone, when
 
@@ -22,6 +22,7 @@ RUN_PAGE = "views/run.py"
 AGENT_AVATAR = str(ASSETS / "mark.svg")
 USER_AVATAR = "user"
 REVIEWER_AVATAR = ":material/gavel:"
+HISTORY_SCOPES = ("Mine", "Everyone")
 
 
 def open_run(run_id: str) -> None:
@@ -33,11 +34,21 @@ def new_chat() -> None:
 
 
 # Sidebar ------------------------------------------------------------------------------------------------
+def history_mine() -> bool:
+    """Whether the pages fetch only the caller's runs. Admins choose in the sidebar; everyone else sees their own."""
+    return not session.is_admin() or st.session_state.get("history_scope", HISTORY_SCOPES[0]) == HISTORY_SCOPES[0]
+
+
 def sidebar(runs: list[dict[str, Any]], current_id: str | None) -> None:
+    """``runs``: fetched by the page with ``mine=history_mine()``."""
     prefs = session.prefs()
     with st.sidebar:
         if st.button("New run", key="sidebar-new", icon=":material/edit_square:", type="tertiary", width="stretch"):
             new_chat()
+        if session.is_admin():
+            st.segmented_control("History", HISTORY_SCOPES, default=HISTORY_SCOPES[0], key="history_scope",
+                                 required=True, label_visibility="collapsed", width="stretch",
+                                 help="Admins can see everyone's runs.")
         query = st.text_input("Search runs", key="history_search", placeholder="Search runs",
                               icon=":material/search:", label_visibility="collapsed", persist_state="session")
         waiting = [r for r in runs if r["status"] == "awaiting_approval"]
@@ -79,21 +90,35 @@ def _history_item(run: dict[str, Any], current_id: str | None, prefix: str) -> N
         open_run(run["id"])
 
 
+def role_label() -> str:
+    """How the Account tab and the account menu describe the caller."""
+    kind = session.kind()
+    if session.is_admin():
+        return "Admin"
+    if kind == "guest":
+        return "Guest"
+    if kind == "google":
+        return "Signed in with Google"
+    return f"Access token · {str(session.user().get('role', '')).capitalize()}"
+
+
 def _account_menu() -> None:
-    user = session.user()
-    role = "Reviewer" if session.can_review() else "Requester"
-    with st.popover(fmt.safe_label(user["username"], 24), icon=":material/account_circle:", width="stretch",
+    guest = session.is_guest()
+    with st.popover(fmt.safe_label(session.display_name(), 24), icon=":material/account_circle:", width="stretch",
                     key="account-menu"):
-        st.caption(f"Signed in as · {role}")
-        st.text(user["username"])
+        st.caption(role_label())
+        if not guest:
+            st.text(session.display_name())
+        if guest:
+            sign_in.google_button("account-google-sign-in")
         if st.button("Settings", key="open-settings", icon=":material/settings:", type="tertiary", width="stretch"):
             settings_dialog("Preferences")
-        if st.button("API connections", key="open-connections", icon=":material/key:", type="tertiary",
+        if st.button("Your API keys", key="open-connections", icon=":material/key:", type="tertiary",
                      width="stretch"):
             settings_dialog("API connections")
-        # The console signs automatic sessions straight back in, so signing out would do nothing.
-        if not session.is_automatic() and st.button("Sign out", key="sign-out", icon=":material/logout:",
-                                                    type="tertiary", width="stretch"):
+        if guest:
+            sign_in.token_form()
+        elif st.button("Sign out", key="sign-out", icon=":material/logout:", type="tertiary", width="stretch"):
             session.sign_out("You are signed out.")
             st.rerun()
 
@@ -147,21 +172,7 @@ def settings_dialog(tab: str = "API connections") -> None:
                     "Preferences saved.",
                 )
     with account:
-        user = session.user()
-        st.caption("Signed in as")
-        st.text(user["username"])
-        st.caption("Role")
-        if session.can_review():
-            st.badge("Reviewer", icon=":material/verified_user:", color="green")
-            st.caption("Can start runs and approve or reject proposed actions.")
-        else:
-            st.badge("Requester", icon=":material/person:", color="blue")
-            st.caption("Can start and view runs. Decisions need a reviewer.")
-        if session.is_automatic():
-            st.caption("The console signs you in on its own. Anyone who can open this console uses this account.")
-        else:
-            st.caption("Your token is kept only in this browser session on the server. "
-                       "Reloading the page signs you out.")
+        _account_tab()
     with system:
         try:
             with session.api() as api:
@@ -191,6 +202,30 @@ def settings_dialog(tab: str = "API connections") -> None:
                     st.link_button("API reference", f"{public_api.rstrip('/')}/docs", icon=":material/api:")
 
 
+def _account_tab() -> None:
+    kind = session.kind()
+    st.caption("You are")
+    st.text(session.display_name())
+    if kind == "google" and session.user().get("display_name") != session.user()["username"]:
+        st.caption("Account")
+        st.text(session.user()["username"])
+    st.caption("Access")
+    if session.is_admin():
+        st.badge(role_label(), icon=":material/verified_user:", color="green")
+        st.caption("Sees everyone's runs, approves or rejects any run, and manages the models shared with everyone.")
+    else:
+        st.badge(role_label(), icon=":material/person:", color="blue")
+        st.caption("Sees and decides only your own runs. Your API keys are private to you.")
+    quota = session.quota()
+    if quota:
+        st.caption(f"Free runs on shared models today: {quota['used']} of {quota['limit']} used. Runs on your own "
+                   "API key are not limited.")
+    if kind == "guest":
+        st.caption("As a guest, your history lasts as long as this browser tab. Reloading or closing it starts over.")
+    elif kind == "google":
+        st.caption("Your history is kept with your Google account, on any device.")
+    else:
+        st.caption("Your token is kept only in this browser session on the server. Reloading the page signs you out.")
 
 
 def _save(preferences: UserPreferences, message: str) -> None:
@@ -264,6 +299,8 @@ def decision_message(turn: dict[str, Any], prefs: UserPreferences) -> None:
     data = turn["data"]
     approved = data.get("decision") == "approve"
     reviewer = turn.get("actor", "").removeprefix("reviewer:")
+    if reviewer == session.user().get("username"):
+        reviewer = "You"
     with st.chat_message("user", avatar=REVIEWER_AVATAR):
         with st.container(horizontal=True, vertical_alignment="center", gap="small"):
             st.badge("Approved" if approved else "Rejected", color="green" if approved else "violet",

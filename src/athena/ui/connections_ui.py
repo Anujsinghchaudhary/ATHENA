@@ -1,5 +1,8 @@
 """The "API connections" tab of the Settings dialog: connected providers, and adding one with Verify.
 
+Everyone can add their own keys, which only they can see and use. Admins also see the connections shared with
+everyone (free models under the daily limits), can share a new one, and can use the custom-URL presets.
+
 Runs inside the Settings dialog, which Streamlit reruns on its own as widgets change; ``st.rerun(scope="fragment")``
 refreshes the dialog without closing it. Names, URLs and messages that came from a user or a provider are shown
 with ``st.text``; button labels use ``fmt.safe_label``.
@@ -20,7 +23,8 @@ from athena.ui.components import when
 _TEST = "conn_test"  # last Verify result for the form: {"fingerprint": ..., "result": {...}}
 _SAVE_ERROR = "conn_save_error"  # why the last Save failed, shown once under the Save button
 _PRESET = "conn_preset"
-_FORM_KEYS = ("conn_name", "conn_url", "conn_key", _TEST, _SAVE_ERROR)
+_SHARED = "conn_shared"
+_FORM_KEYS = ("conn_name", "conn_url", "conn_key", _SHARED, _TEST, _SAVE_ERROR)
 _NOTICE = "conn_notice"  # success message shown at the top of the tab after a fragment rerun
 
 
@@ -39,7 +43,7 @@ def _reset_form() -> None:
 
 
 def render() -> None:
-    can_manage = session.can_review()
+    admin = session.is_admin()
     try:
         with session.api() as api:
             presets = {p["key"]: p for p in api.providers()}
@@ -55,17 +59,23 @@ def render() -> None:
             st.badge("Done", icon=":material/check_circle:", color="green")
             st.text(notice, width="stretch")
     _built_in(models)
-    st.markdown("**Your connections**")
-    if not connections:
-        st.caption("None yet. Add a provider below, verify the key, and its models appear in New run.")
-    for connection in connections:
-        _connection_card(connection, presets.get(connection["preset"], {}), can_manage)
+    if admin:
+        shared = [c for c in connections if c["shared"]]
+        st.markdown("**Shared with everyone**")
+        if not shared:
+            st.caption("None. Share a free-tier key so visitors can run on it within their daily limits.")
+        for connection in shared:
+            _connection_card(connection, presets.get(connection["preset"], {}))
+    own = [c for c in connections if not c["shared"]]
+    st.markdown("**Your API keys**")
+    if not own:
+        st.caption("None yet. Add a provider below, verify the key, and its models appear in New run. Only you can "
+                   "see and use your keys, and runs on them are not limited.")
+    for connection in own:
+        _connection_card(connection, presets.get(connection["preset"], {}))
 
     st.divider(gap="small")
-    if not can_manage:
-        st.info("Only reviewers can add or change API connections.", icon=":material/lock:")
-        return
-    _add_provider(presets)
+    _add_provider({k: p for k, p in presets.items() if admin or not p.get("admin_only")}, admin)
 
 
 def _built_in(models: dict[str, Any]) -> None:
@@ -84,7 +94,8 @@ def _built_in(models: dict[str, Any]) -> None:
                    "from recordings.")
 
 
-def _connection_card(connection: dict[str, Any], preset: dict[str, Any], can_manage: bool) -> None:
+def _connection_card(connection: dict[str, Any], preset: dict[str, Any]) -> None:
+    """Every connection listed here is the caller's own, or a shared one shown only to admins: both manageable."""
     cid = connection["id"]
     with st.container(border=True, gap="small", key=f"conn-{cid}"):
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -108,12 +119,11 @@ def _connection_card(connection: dict[str, Any], preset: dict[str, Any], can_man
         problem = st.session_state.pop(f"conn-problem-{cid}", None)
         if problem:
             st.error(problem, icon=":material/error:")
-        if can_manage:
-            with st.container(horizontal=True, gap="small"):
-                if st.button("Verify", key=f"verify-{cid}", icon=":material/verified:"):
-                    _verify_saved(cid)
-                if st.button("Remove", key=f"remove-{cid}", icon=":material/delete:", type="tertiary"):
-                    _remove(cid, connection["name"])
+        with st.container(horizontal=True, gap="small"):
+            if st.button("Verify", key=f"verify-{cid}", icon=":material/verified:"):
+                _verify_saved(cid)
+            if st.button("Remove", key=f"remove-{cid}", icon=":material/delete:", type="tertiary"):
+                _remove(cid, connection["name"])
 
 
 def _verify_saved(cid: str) -> None:
@@ -145,7 +155,7 @@ def _remove(cid: str, name: str) -> None:
     st.rerun(scope="fragment")
 
 
-def _add_provider(presets: dict[str, dict[str, Any]]) -> None:
+def _add_provider(presets: dict[str, dict[str, Any]], admin: bool) -> None:
     st.markdown("**Add a provider**")
     with st.container(horizontal=True, gap="small", key="provider-tiles"):
         for key, preset in presets.items():
@@ -161,10 +171,10 @@ def _add_provider(presets: dict[str, dict[str, Any]]) -> None:
     if key not in presets:
         st.caption("Choose a provider to connect.")
         return
-    _connection_form(presets[key])
+    _connection_form(presets[key], admin)
 
 
-def _connection_form(preset: dict[str, Any]) -> None:
+def _connection_form(preset: dict[str, Any], admin: bool) -> None:
     key = preset["key"]
     with st.container(border=True, gap="small", key="connection-form"):
         with st.container(horizontal=True, vertical_alignment="center"):
@@ -183,6 +193,9 @@ def _connection_form(preset: dict[str, Any]) -> None:
         verified = current and test["result"]["ok"]
         if current:
             _verify_result(test["result"])
+        if admin:
+            st.toggle("Share with everyone as a free model", key=_SHARED,
+                      help="Everyone can run on it within their daily limits. They never see the key.")
         with st.container(horizontal=True, gap="small", vertical_alignment="center"):
             if st.button("Save connection", key="conn-save", type="primary", icon=":material/add_link:",
                          disabled=not verified, help=None if verified else "Verify the connection first."):
@@ -251,7 +264,8 @@ def _save(preset: dict[str, Any], url: str, api_key: str) -> None:
     name = (st.session_state.get("conn_name") or preset["label"]).strip()
     try:
         with session.api() as api:
-            connection = api.create_connection(preset["key"], name, url, api_key)
+            connection = api.create_connection(preset["key"], name, url, api_key,
+                                               shared=bool(st.session_state.get(_SHARED)))
     except ApiError as exc:
         # 409: the name is taken. 422: the provider refused the key on the final check. Both details are ATHENA's own.
         detail = exc.detail.rstrip(".")

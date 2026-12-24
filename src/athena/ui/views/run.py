@@ -15,7 +15,7 @@ run_id = st.query_params.get("id", "")
 
 try:
     with session.api() as api:
-        runs = api.runs(limit=500)
+        runs = api.runs(limit=500, mine=chat.history_mine())
         detail = api.run(run_id) if run_id else None
 except ApiError as exc:
     session.handle_api_error(exc)
@@ -26,6 +26,7 @@ if detail is None:
     chat.new_chat()
 
 status = detail["status"]
+requester = "You" if detail["created_by"] == session.user()["username"] else detail["created_by"]
 escalation = detail.get("pending_escalation") if status == "awaiting_approval" else None
 
 
@@ -51,7 +52,7 @@ with st.container(horizontal=True, vertical_alignment="center", key="run-header"
         st.progress(min(detail["step_count"] / max(detail["max_steps"], 1), 1.0),
                     text=f"{detail['step_count']} of {detail['max_steps']} LLM steps per approval")
         st.caption("Requested by")
-        st.text(detail["created_by"])
+        st.text(requester)
         st.caption("Tool calls")
         if detail["tool_executions"]:
             st.dataframe(
@@ -73,7 +74,7 @@ if st.session_state.get("agent_map_open", False):
     mindmap_ui.panel(run_id, detail)
 
 # Conversation --------------------------------------------------------------------------------------------
-chat.user_message(detail["task"], caption=f"{detail['created_by']} · {when(detail['created_at'], prefs)}")
+chat.user_message(detail["task"], caption=f"{requester} · {when(detail['created_at'], prefs)}")
 turns = fmt.conversation(detail["events"])
 for index, turn in enumerate(turns):
     if turn["role"] == "user":
@@ -141,7 +142,7 @@ if escalation:
             for item in context.get("untrusted_context") or []:
                 st.caption("Report or tool result (untrusted data)")
                 st.code(item, language="json", wrap_lines=True)
-        if session.can_review():
+        if session.can_decide(detail):
             st.text_area("Comment", key="comment", max_chars=2000, height=68, label_visibility="collapsed",
                          placeholder="Add a comment for the audit log (optional)")
             with st.container(horizontal=True, gap="small"):
@@ -155,7 +156,7 @@ if escalation:
                               on_click=submit, args=("approve",))
                     st.button("Reject", key="reject", icon=":material/close:", on_click=submit, args=("reject",))
         else:
-            st.info("Only users with the reviewer role can approve or reject.", icon=":material/lock:")
+            st.info("Only the person who started this run or an admin can approve or reject.", icon=":material/lock:")
 
 
 # Live updates while the agents work ---------------------------------------------------------------------

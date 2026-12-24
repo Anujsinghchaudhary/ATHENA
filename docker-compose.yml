@@ -7,6 +7,10 @@
 # ATHENA_LLM_MODE defaults to "replay": LLM calls are served from the recorded cassettes in
 # tests/cassettes/llm, so the stack and the test suite run without API keys. Set ATHENA_LLM_MODE=live and
 # OPENAI_API_KEY / ANTHROPIC_API_KEY to call the real providers.
+#
+# Visitors of the console are guests (no sign-in) with a daily limit on shared models. Google sign-in turns on
+# when ATHENA_GOOGLE_CLIENT_ID, ATHENA_GOOGLE_CLIENT_SECRET, ATHENA_AUTH_COOKIE_SECRET and ATHENA_AUTH_REDIRECT_URI
+# are set; verified emails in ATHENA_ADMIN_EMAILS are admins (see README, Access).
 
 x-athena-env: &athena-env
   ATHENA_DATABASE_URL: postgresql://athena:${POSTGRES_PASSWORD:-athena-local-dev}@postgres:5432/athena
@@ -27,6 +31,13 @@ x-athena-env: &athena-env
   ATHENA_SECRETS_KEY: ${ATHENA_SECRETS_KEY:-}
   # Provider URLs that resolve to these services are refused (server-side request forgery guard).
   ATHENA_INTERNAL_HOSTS: postgres,redis,chromadb,jaeger,api,worker,ui
+  # Access: Google ID tokens must be issued for this client; these verified emails are admins.
+  ATHENA_GOOGLE_CLIENT_ID: ${ATHENA_GOOGLE_CLIENT_ID:-}
+  ATHENA_GOOGLE_JWKS_URL: ${ATHENA_GOOGLE_JWKS_URL:-https://www.googleapis.com/oauth2/v3/certs}
+  ATHENA_ADMIN_EMAILS: ${ATHENA_ADMIN_EMAILS:-}
+  # Runs a day on shared models (server providers, shared connections). Runs on a visitor's own key are free.
+  ATHENA_GUEST_DAILY_RUNS: ${ATHENA_GUEST_DAILY_RUNS:-5}
+  ATHENA_USER_DAILY_RUNS: ${ATHENA_USER_DAILY_RUNS:-20}
 
 x-athena-service: &athena-service
   build:
@@ -100,10 +111,8 @@ services:
   migrate:
     <<: *athena-service
     command: ["python", "-m", "athena.cli", "migrate"]
-    environment:
-      <<: *athena-env
-      ATHENA_CONSOLE_USERNAME: ${ATHENA_CONSOLE_USERNAME:-owner}
-    # Also writes the console's sign-in token (see athena.console_token).
+    environment: *athena-env
+    # athenaconsole is mounted only to retire the old automatic sign-in token (see athena.console_token).
     volumes:
       - athenasecrets:/var/lib/athena-secrets
       - athenaconsole:/var/lib/athena-console
@@ -163,15 +172,18 @@ services:
 
   ui:
     <<: *athena-service
-    command: ["streamlit", "run", "src/athena/ui/app.py", "--server.port=8501", "--server.address=0.0.0.0",
-              "--server.headless=true", "--browser.gatherUsageStats=false"]
-    # The console never decrypts API keys, so it gets no access to the encryption key. It reads only its own
-    # sign-in token, so people who open the console are signed in without pasting one.
-    volumes:
-      - athenaconsole:/var/lib/athena-console:ro
+    # The launcher writes Streamlit's [auth] secrets when the four Google settings below are set (athena.ui.launch).
+    command: ["python", "-m", "athena.ui.launch", "src/athena/ui/app.py", "--server.port=8501",
+              "--server.address=0.0.0.0", "--server.headless=true", "--browser.gatherUsageStats=false"]
+    # The console never decrypts API keys, so it gets no access to the encryption key, and it holds no token of its
+    # own: visitors are guests until they sign in.
+    volumes: []
     environment:
       ATHENA_API_URL: http://api:8000
-      ATHENA_CONSOLE_TOKEN_FILE: /var/lib/athena-console/console.token
+      ATHENA_GOOGLE_CLIENT_ID: ${ATHENA_GOOGLE_CLIENT_ID:-}
+      ATHENA_GOOGLE_CLIENT_SECRET: ${ATHENA_GOOGLE_CLIENT_SECRET:-}
+      ATHENA_AUTH_COOKIE_SECRET: ${ATHENA_AUTH_COOKIE_SECRET:-}
+      ATHENA_AUTH_REDIRECT_URI: ${ATHENA_AUTH_REDIRECT_URI:-http://localhost:${ATHENA_UI_PORT:-8501}/oauth2callback}
       # Links shown in Settings, as the browser reaches them.
       ATHENA_PUBLIC_API_URL: http://127.0.0.1:${ATHENA_API_PORT:-8000}
       ATHENA_TRACES_URL: http://127.0.0.1:${ATHENA_JAEGER_PORT:-16686}/search?service=athena-worker

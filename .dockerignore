@@ -11,3 +11,4 @@ tests/unit
 tests/integration
 tests/conftest.py
 tests/support
+.streamlit/secrets.toml

@@ -324,6 +324,8 @@ def model_label(option: dict[str, Any]) -> str:
     model = str(option.get("model", "")).replace(":", "∶")
     source = safe_label(str(option.get("provider_label", "")), 30)
     suffix = " (default)" if option.get("default") else ""
+    if option.get("source") == "connection" and option.get("shared"):
+        suffix += " (shared)"
     return f"{source} · {model}{suffix}"
 
 

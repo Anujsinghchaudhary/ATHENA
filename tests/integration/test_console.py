@@ -1,9 +1,8 @@
-"""The chat-style Streamlit console against the running stack: sign-in, composer, history, roles, settings."""
+"""The chat-style Streamlit console against the running stack: guests, sign-in, composer, history, roles, settings."""
 
 from __future__ import annotations
 
 import base64
-import os
 import uuid
 
 import httpx2
@@ -12,14 +11,20 @@ from streamlit.testing.v1 import AppTest
 
 from athena.samples import SAMPLE_TASK
 from tests.support import stack
-from tests.support.paths import REPO_ROOT
+from tests.support.console import (
+    GUEST_BANNER,
+    HOME_HEADING,
+    captions,
+    markdown,
+    open_console,
+    session_token,
+)
+from tests.support.console import sign_in as sign_in_with
 
-UI_SCRIPT = REPO_ROOT / "src" / "athena" / "ui" / "app.py"
-HOME_HEADING = "## What should ATHENA look into?"
-
-
-def markdown(at: AppTest) -> list[str]:
-    return [m.value for m in at.markdown]
+GOOGLE_AUTH = {"client_id": "123.apps.googleusercontent.com", "client_secret": "test-secret",
+               "cookie_secret": "c" * 48, "redirect_uri": "http://localhost:8501/oauth2callback",
+               "server_metadata_url": "https://accounts.google.com/.well-known/openid-configuration",
+               "expose_tokens": ["id"]}
 
 
 def agent_maps(at: AppTest) -> list[str]:
@@ -30,16 +35,7 @@ def agent_maps(at: AppTest) -> list[str]:
     return [svg for svg in svgs if 'class="mm-map' in svg]
 
 
-def console(token: str | None = None) -> AppTest:
-    os.environ["ATHENA_API_URL"] = stack.api_url()
-    at = AppTest.from_file(str(UI_SCRIPT), default_timeout=30)
-    at.run()
-    if token:
-        at.text_input(key="sign_in_token").input(token)
-        at.button(key="sign-in").click().run()
-        assert not at.exception, at.exception
-        assert HOME_HEADING in markdown(at)
-    return at
+console = open_console
 
 
 def open_settings(at: AppTest) -> AppTest:
@@ -56,20 +52,51 @@ def fresh_reviewer(running_stack) -> tuple[str, str]:
 
 
 def test_sign_in_rejects_a_bad_token_and_signs_out(fresh_reviewer):
-    at = console()
-    assert "## Welcome to ATHENA" in markdown(at)
-    at.text_input(key="sign_in_token").input("not-a-real-token")
-    at.button(key="sign-in").click().run()
+    at = console()  # a visitor is a guest at once: no sign-in prompt
+    assert any(GUEST_BANNER in c for c in captions(at))
+    assert not any(m.startswith("## Welcome") for m in markdown(at))
+    sign_in_with(at, "not-a-real-token")
     assert any("not accepted" in e.value for e in at.error)
-    assert HOME_HEADING not in markdown(at)
 
-    _, token = fresh_reviewer
-    at.text_input(key="sign_in_token").input(token)
-    at.button(key="sign-in").click().run()
+    name, token = fresh_reviewer
+    sign_in_with(at, token)
     assert HOME_HEADING in markdown(at)
+    assert not any(GUEST_BANNER in c for c in captions(at))
+    assert any(t.value == name for t in at.text)  # the account menu shows the name
     at.button(key="sign-out").click().run()  # account menu at the foot of the sidebar
-    assert "## Welcome to ATHENA" in markdown(at)
+    assert not at.exception, at.exception
+    assert HOME_HEADING in markdown(at)
+    assert any(GUEST_BANNER in c for c in captions(at))  # a new guest session
     assert any("signed out" in i.value for i in at.info)
+
+
+def test_guest_starts_and_approves_their_own_run(running_stack):
+    at = console()
+    at.button(key="suggest-sample").click().run()
+    assert not at.exception, at.exception
+    run_id = at.query_params.get("id")
+    assert run_id
+    guest = stack.Api(session_token(at))
+    detail = guest.wait_for(run_id, {"awaiting_approval"})
+    assert detail["created_by"].startswith("guest:")
+    at.button(key="refresh").click().run()
+    assert any("Review required" in m for m in markdown(at))
+    at.button(key="approve").click().run()  # opens the confirmation dialog (default preference)
+    at.button(key="confirm-decision").click().run()
+    assert not at.exception, at.exception
+    assert any(t.value.startswith("Approved.") for t in at.toast), [t.value for t in at.toast]
+    done = guest.wait_for(run_id, {"completed", "rejected", "failed"})
+    assert done["status"] == "completed", done.get("error")
+    me = guest.client.get("/me").json()
+    assert (me["kind"], me["quota"]["used"]) == ("guest", 1)
+
+
+def test_google_button_is_hidden_until_oauth_is_configured(running_stack):
+    keys = ("google-sign-in", "account-google-sign-in")
+    plain = console()
+    assert not [b for b in plain.button if b.key in keys]
+    configured = console(secrets={"auth": GOOGLE_AUTH})
+    assert {b.key for b in configured.button if b.key in keys} == set(keys)
 
 
 def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
@@ -139,18 +166,30 @@ def test_suggestion_starts_the_recorded_task(fresh_reviewer):
     assert api.decide(run_id, detail["pending_escalation"]["id"], "reject", "test cleanup").status_code == 202
 
 
-def test_requesters_see_runs_but_cannot_decide(api, requester_token):
-    run_id = api.create_run(SAMPLE_TASK)
-    escalation = api.wait_for(run_id, {"awaiting_approval"})["pending_escalation"]
+def test_users_see_and_decide_only_their_own_runs(api, requester_token):
+    requester = stack.Api(requester_token)
+    own = requester.create_run(SAMPLE_TASK)
+    others = api.create_run(SAMPLE_TASK)  # a reviewer's run
+    own_escalation = requester.wait_for(own, {"awaiting_approval"})["pending_escalation"]
+    other_escalation = api.wait_for(others, {"awaiting_approval"})["pending_escalation"]
     try:
         at = console(requester_token)
-        assert not any(b.key == "home-review" for b in at.button)  # no "waiting for your review" prompt
-        at.button(key=f"hist-{run_id}").click().run()
+        assert any(b.key == "home-review" for b in at.button)  # their own run waits for them
+        assert not any(b.key == f"hist-{others}" for b in at.sidebar.button)
+        at.button(key=f"hist-{own}").click().run()
         assert any("Review required" in m for m in markdown(at))
+        assert {"approve", "reject"} <= {b.key for b in at.button}
+        at.button(key="reject").click().run()
+        at.button(key="confirm-decision").click().run()
+        assert any(t.value.startswith("Rejected.") for t in at.toast)
+
+        at.query_params["id"] = others  # a link to someone else's run
+        at.switch_page("views/run.py").run()
+        assert any(w.value.startswith("Not found") for w in at.warning)
         assert not any(b.key in ("approve", "reject") for b in at.button)
-        assert any("reviewer role" in i.value for i in at.info)
     finally:
-        assert api.decide(run_id, escalation["id"], "reject", "test cleanup").status_code == 202
+        api.decide(others, other_escalation["id"], "reject", "test cleanup")
+        api.decide(own, own_escalation["id"], "reject", "test cleanup")  # 409 when the console already did
 
 
 def test_preferences_are_saved_per_user_and_apply_on_the_next_sign_in(fresh_reviewer):

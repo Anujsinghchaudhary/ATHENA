@@ -9,20 +9,13 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from tests.support import stack
-from tests.support.paths import REPO_ROOT
+from tests.support.console import open_console
 from tests.support.scenario import EXPECTED_LLM_CALLS, TASK
-
-UI_SCRIPT = REPO_ROOT / "src" / "athena" / "ui" / "app.py"
 
 
 def decide_in_ui(token: str, run_id: str, decision: str, comment: str) -> AppTest:
     """Sign in, open the run from the sidebar history, and decide it with the confirmation dialog."""
-    os.environ["ATHENA_API_URL"] = stack.api_url()
-    at = AppTest.from_file(str(UI_SCRIPT), default_timeout=30)
-    at.run()
-    at.text_input(key="sign_in_token").input(token)
-    at.button(key="sign-in").click().run()
-    assert not at.exception, at.exception
+    at = open_console(token)
     # The sidebar lists runs waiting for review, then the history by day.
     assert any(c.value.endswith(tuple(f"Needs review · {n}" for n in range(1, 500))) for c in at.sidebar.caption)
     at.button(key=f"hist-{run_id}").click().run()
@@ -114,11 +107,13 @@ def test_decisions_require_authentication(running_stack, header):
     assert response.status_code == 401
 
 
-def test_requesters_cannot_decide(api, requester_token):
+def test_others_cannot_decide_a_run(api, requester_token):
     run_id = api.create_run(TASK)
     escalation = api.wait_for(run_id, {"awaiting_approval"})["pending_escalation"]
     requester = stack.Api(requester_token)
-    assert requester.decide(run_id, escalation["id"], "approve").status_code == 403
+    # 404, not 403: a run you may not see does not reveal that it exists.
+    assert requester.decide(run_id, escalation["id"], "approve").status_code == 404
+    assert requester.client.get(f"/runs/{run_id}").status_code == 404
     assert api.decide(run_id, "esc_stale", "approve").status_code == 409  # wrong escalation id
     assert api.decide(run_id, escalation["id"], "reject", "cleanup").status_code == 202
     assert api.wait_for(run_id, {"rejected"})["status"] == "rejected"

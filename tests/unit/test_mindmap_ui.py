@@ -97,7 +97,7 @@ def test_a_lost_permission_stops_the_live_map(monkeypatch):
     at = open_page(monkeypatch, fake)
     assert fake.calls == 3  # page, fragment (403: rerun the page), page again (shows the error and stops)
     assert not at.get("image")
-    assert [w.value for w in at.warning] == ["Your role does not allow this action."]
+    assert [w.value for w in at.warning] == ["You are not allowed to do this."]
 
 
 def test_the_map_reruns_the_page_once_the_run_pauses(monkeypatch):

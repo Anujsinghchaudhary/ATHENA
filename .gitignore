@@ -12,3 +12,4 @@ NOTES.md
 *.egg-info/
 dist/
 build/
+.streamlit/secrets.toml

@@ -5,7 +5,7 @@ import uuid
 import streamlit as st
 
 from athena.samples import SAMPLE_TASK
-from athena.ui import chat, session
+from athena.ui import chat, session, sign_in
 from athena.ui import format as fmt
 from athena.ui.client import ApiError
 
@@ -15,7 +15,7 @@ session.show_flash()
 try:
     with session.api() as api:
         config = api.config()
-        runs = api.runs(limit=500)
+        runs = api.runs(limit=500, mine=chat.history_mine())
         catalog = api.models()
 except ApiError as exc:
     session.handle_api_error(exc)
@@ -54,18 +54,24 @@ def start(task: str) -> None:
         session.handle_api_error(exc)
         return
     st.session_state.pop("composer_key", None)
+    session.refresh_user()  # one of today's free runs may be used
     chat.open_run(run["id"])
 
 
 with st.container(key="home-hero"):
     st.space("xxlarge")
     st.markdown("## What should ATHENA look into?", text_alignment="center")
-    st.caption("The agents research and propose actions. Nothing changes until a reviewer approves.",
+    st.caption("The agents research and propose actions. Nothing changes until you approve.",
                text_alignment="center")
     st.space("small")
+    notice = session.pop_notice()
+    if notice:
+        st.info(notice, icon=":material/info:")
+    if session.is_guest():
+        sign_in.guest_banner()
 
-    waiting = [r for r in runs if r["status"] == "awaiting_approval"]
-    if waiting and session.can_review():
+    waiting = [r for r in runs if r["status"] == "awaiting_approval" and session.can_decide(r)]
+    if waiting:
         with st.container(horizontal=True, horizontal_alignment="center"):
             if st.button(f"{len(waiting)} run{'s' if len(waiting) != 1 else ''} waiting for your review",
                          key="home-review", icon=":material/pending_actions:"):
@@ -95,6 +101,11 @@ with st.container(key="home-hero"):
                      "Models from your API connections always call the provider.")
         elif chosen and chosen["source"] == "connection":
             st.badge("Live", icon=":material/bolt:", color="green", help="Calls the provider with your API key.")
+
+    quota = session.quota()
+    if quota:
+        st.caption(f"{quota['remaining']} of {quota['limit']} free runs left today. Runs on your own API key are "
+                   "not limited.", text_alignment="center")
 
     st.space("small")
     st.caption("Try", text_alignment="center")

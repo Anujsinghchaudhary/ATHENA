@@ -4,7 +4,8 @@ Left sidebar: New run, search, runs waiting for review, run history by day, and 
 sign out). Main area: a composer for new runs, or one run as a conversation.
 
 Run: ``streamlit run src/athena/ui/app.py`` from the repository root (so ``.streamlit/config.toml`` applies).
-Every action goes through the ATHENA API with the user's token; the console has no database access.
+Every action goes through the ATHENA API with the visitor's session; the console has no database access.
+Visitors start as guests; Google sign-in appears once the console's secrets configure it (athena.ui.launch).
 """
 
 import streamlit as st
@@ -33,12 +34,11 @@ pages = [
 page = st.navigation(pages, position="hidden")
 
 if not session.signed_in():
-    if session.automatic_sign_in_configured():
-        problem = session.automatic_sign_in()
-        if problem:
-            sign_in.render_unavailable(problem)
-            st.stop()
-    else:
-        sign_in.render()
+    problem = session.start()
+    if problem == session.GOOGLE_EXPIRED:
+        sign_in.render_google_expired()
+        st.stop()
+    if problem:
+        sign_in.render_unavailable(problem)
         st.stop()
 page.run()

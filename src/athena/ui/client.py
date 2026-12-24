@@ -1,4 +1,4 @@
-"""The console's only way into ATHENA: the HTTP API, authenticated with the user's bearer token."""
+"""The console's only way into ATHENA: the HTTP API, authenticated with the user's session or access token."""
 
 from __future__ import annotations
 
@@ -39,11 +39,11 @@ def _detail(response: httpx2.Response) -> str:
 
 
 class AthenaApi:
-    def __init__(self, token: str, base_url: str | None = None, timeout: float = 15) -> None:
+    def __init__(self, token: str | None, base_url: str | None = None, timeout: float = 15) -> None:
+        """``token`` None: only the sign-in endpoints (/auth/guest, /auth/google) work."""
         self.base_url = base_url or api_url()
-        self._client = httpx2.Client(
-            base_url=self.base_url, headers={"Authorization": f"Bearer {token}"}, timeout=timeout
-        )
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._client = httpx2.Client(base_url=self.base_url, headers=headers, timeout=timeout)
 
     def __enter__(self) -> AthenaApi:
         return self
@@ -58,7 +58,19 @@ class AthenaApi:
             raise ApiUnavailable(f"cannot reach the ATHENA API at {self.base_url} ({type(exc).__name__})") from exc
         if response.status_code >= 400:
             raise ApiError(response.status_code, _detail(response))
+        if response.status_code == 204:
+            return None
         return response.json()
+
+    # Sessions ---------------------------------------------------------------------------------------------
+    def start_guest(self) -> dict[str, Any]:
+        return self._request("POST", "/auth/guest")
+
+    def sign_in_google(self, id_token: str) -> dict[str, Any]:
+        return self._request("POST", "/auth/google", json={"id_token": id_token})
+
+    def end_session(self) -> None:
+        self._request("DELETE", "/auth/session")
 
     def me(self) -> dict[str, Any]:
         return self._request("GET", "/me")
@@ -69,8 +81,11 @@ class AthenaApi:
     def save_preferences(self, preferences: dict[str, Any]) -> dict[str, Any]:
         return self._request("PUT", "/me/preferences", json=preferences)
 
-    def runs(self, limit: int = 500) -> list[dict[str, Any]]:
-        return self._request("GET", "/runs", params={"limit": limit})
+    def runs(self, limit: int = 500, mine: bool = False) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {"limit": limit}
+        if mine:
+            params["mine"] = "true"
+        return self._request("GET", "/runs", params=params)
 
     def run(self, run_id: str) -> dict[str, Any]:
         return self._request("GET", f"/runs/{run_id}")
@@ -99,21 +114,19 @@ class AthenaApi:
         return self._request("POST", "/connections/test",
                              json={"preset": preset, "base_url": base_url, "api_key": api_key}, timeout=40)
 
-    def create_connection(self, preset: str, name: str, base_url: str, api_key: str) -> dict[str, Any]:
+    def create_connection(
+        self, preset: str, name: str, base_url: str, api_key: str, shared: bool = False
+    ) -> dict[str, Any]:
         return self._request("POST", "/connections",
-                             json={"preset": preset, "name": name, "base_url": base_url, "api_key": api_key},
+                             json={"preset": preset, "name": name, "base_url": base_url, "api_key": api_key,
+                                   "shared": shared},
                              timeout=40)
 
     def verify_connection(self, connection_id: str) -> dict[str, Any]:
         return self._request("POST", f"/connections/{connection_id}/verify", timeout=40)
 
     def delete_connection(self, connection_id: str) -> None:
-        try:
-            response = self._client.delete(f"/connections/{connection_id}")
-        except httpx2.HTTPError as exc:
-            raise ApiUnavailable(f"cannot reach the ATHENA API at {self.base_url} ({type(exc).__name__})") from exc
-        if response.status_code >= 400:
-            raise ApiError(response.status_code, _detail(response))
+        self._request("DELETE", f"/connections/{connection_id}")
 
     def decide(self, run_id: str, escalation_id: str, decision: str, comment: str) -> dict[str, Any]:
         return self._request(
