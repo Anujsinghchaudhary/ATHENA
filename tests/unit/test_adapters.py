@@ -9,9 +9,12 @@ import pytest
 from anthropic.types import Message as AnthropicMessage
 from openai.types.responses import Response
 
+from athena.config import Settings
 from athena.models import CompletionRequest, Message, ToolCall, ToolSpec
 from athena.providers import PermanentProviderError, TransientProviderError
 from athena.providers.anthropic_provider import AnthropicMessagesProvider, to_messages
+from athena.providers.chat_completions import ChatCompletionsProvider
+from athena.providers.factory import build_connection_provider, build_provider
 from athena.providers.openai_provider import OpenAIResponsesProvider, to_input_items
 
 SPEC = ToolSpec(
@@ -177,3 +180,45 @@ def test_connection_errors_are_transient(make):
 def test_messages_round_trip_through_json():
     dumped = [json.loads(m.model_dump_json()) for m in CONVERSATION]
     assert [Message.model_validate(d) for d in dumped] == CONVERSATION
+
+
+# Per-run reasoning effort ---------------------------------------------------------------------------------
+def _chat(name: str, effort: str | None = None) -> ChatCompletionsProvider:
+    return ChatCompletionsProvider(name=name, model="m", base_url="https://8.8.8.8/v1", api_key="k", timeout_s=5,
+                                   reasoning_effort=effort)
+
+
+def test_chat_completions_sends_reasoning_effort_only_when_set():
+    plain = _chat("groq").build_request(_request())
+    assert "reasoning_effort" not in plain and "extra_body" not in plain
+    assert _chat("groq", "high").build_request(_request())["reasoning_effort"] == "high"
+    routed = _chat("openrouter", "low").build_request(_request())
+    assert routed["extra_body"] == {"reasoning": {"effort": "low"}} and "reasoning_effort" not in routed
+
+
+def _adapter(provider):
+    while hasattr(provider, "inner"):  # ResilientProvider -> ReplayingProvider -> adapter
+        provider = provider.inner
+    return provider
+
+
+def test_server_providers_take_a_per_run_effort_over_the_setting():
+    settings = Settings(llm_mode="replay", openai_reasoning_effort="medium", anthropic_effort="medium")
+    assert _adapter(build_provider("openai", settings)).build_request(_request())["reasoning"] == {"effort": "medium"}
+    openai = _adapter(build_provider("openai", settings, reasoning_effort="xhigh"))
+    assert openai.build_request(_request())["reasoning"] == {"effort": "xhigh"}
+    anthropic = _adapter(build_provider("anthropic", settings, reasoning_effort="max"))
+    assert anthropic.build_request(_request())["output_config"] == {"effort": "max"}
+
+
+@pytest.mark.parametrize(
+    ("preset", "model", "field", "expected"),
+    [("openai", "o4-mini", "reasoning", {"effort": "high"}),
+     ("anthropic", "claude-sonnet-4-6", "output_config", {"effort": "high"}),
+     ("groq", "openai/gpt-oss-20b", "reasoning_effort", "high")],
+)
+def test_connection_providers_take_a_per_run_effort(preset, model, field, expected):
+    connection = {"id": "5b2f0d8e-1c2b-4d4e-9f00-123456789abc", "preset": preset, "name": preset,
+                  "base_url": "https://8.8.8.8/v1", "models": [model], "status": "connected"}
+    provider = build_connection_provider(connection, "k", model, Settings(), reasoning_effort="high")
+    assert _adapter(provider).build_request(_request())[field] == expected

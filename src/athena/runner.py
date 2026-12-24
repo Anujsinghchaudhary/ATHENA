@@ -26,10 +26,11 @@ from athena.providers import (
     PermanentProviderError,
     TransientProviderError,
     build_provider,
+    capabilities,
     refs,
 )
 from athena.providers.factory import build_connection_provider
-from athena.repository import TERMINAL_STATUSES, Repository
+from athena.repository import TERMINAL_STATUSES, Repository, image_ref
 from athena.tools import PostgresToolExecutor, TransientToolError
 from athena.tracing import get_tracer, run_context
 
@@ -69,25 +70,42 @@ class Runtime:
             executor=self.executor,
             memory=self.memory,
             audit=self.repo.audit,
+            images=self.repo.attachment_data,
+            vision_for=self.supports_vision,
         )
         self.graph = compile_graph(deps, PostgresSaver(self.pool))
         self.runner = RunAdvancer(self)
 
-    def provider(self, ref: str) -> LLMProvider:
-        """The provider for a run's model reference (see athena.providers.refs)."""
+    def supports_vision(self, ref: str) -> bool:
+        """Whether the model behind a run's model reference can view images."""
         parsed = refs.parse(ref)
         if isinstance(parsed, str):
-            if parsed not in self._providers:
-                self._providers[parsed] = build_provider(parsed, self.settings)  # type: ignore[arg-type]
-            return self._providers[parsed]
+            family = "openai_responses" if parsed == "openai" else "anthropic"
+            return capabilities.supports_vision(family, parsed, provider_model(self.settings, parsed))  # type: ignore[arg-type]
+        connection = self.connections.get(parsed.connection_id)
+        if connection is None or not connection.get("family"):
+            return False
+        return capabilities.supports_vision(connection["family"], connection["preset"], parsed.model)
+
+    def provider(self, ref: str, reasoning_effort: str | None = None) -> LLMProvider:
+        """The provider for a run's model reference (see athena.providers.refs) and reasoning effort."""
+        parsed = refs.parse(ref)
+        effort_key = f"#{reasoning_effort}" if reasoning_effort else ""
+        if isinstance(parsed, str):
+            cache_key = f"{parsed}{effort_key}"
+            if cache_key not in self._providers:
+                self._providers[cache_key] = build_provider(parsed, self.settings,  # type: ignore[arg-type]
+                                                            reasoning_effort=reasoning_effort)
+            return self._providers[cache_key]
         found = self.connections.credentials(parsed.connection_id)
         if found is None:
             raise PermanentProviderError("the run's provider connection was removed")
         connection, api_key = found
         # Rebuilt when the connection changes (re-verified, new models), cached otherwise.
-        cache_key = f"{ref}@{connection['updated_at']}"
+        cache_key = f"{ref}@{connection['updated_at']}{effort_key}"
         if cache_key not in self._providers:
-            self._providers[cache_key] = build_connection_provider(connection, api_key, parsed.model, self.settings)
+            self._providers[cache_key] = build_connection_provider(connection, api_key, parsed.model, self.settings,
+                                                                   reasoning_effort=reasoning_effort)
         return self._providers[cache_key]
 
     def close(self) -> None:
@@ -140,7 +158,9 @@ class RunAdvancer:
             )
             graph_input: Any = initial_state(
                 run_id=run_id, task=run["task"], provider=provider_ref, max_steps=run["max_steps"],
-                owner=run["created_by"],
+                owner=run["created_by"], reasoning_effort=run.get("reasoning_effort"),
+                agent_profile=run.get("agent_profile"),
+                images=[image_ref(row) for row in self.repo.message_attachments(run_id, None)],
             )
             event, data = "run_started", {"trigger": trigger}
         elif snapshot.interrupts:
@@ -178,7 +198,10 @@ class RunAdvancer:
                 return "synced"
             # The requester replied to the finished conversation: continue it. The reply id in the state makes
             # this idempotent; a crash after this point resumes through ``snapshot.next`` above.
-            graph_input = follow_up_input(snapshot.values, followup_id=str(reply["id"]), message=reply["message"])
+            graph_input = follow_up_input(
+                snapshot.values, followup_id=str(reply["id"]), message=reply["message"],
+                images=[image_ref(row) for row in self.repo.message_attachments(run_id, reply["id"])],
+            )
             event, data = "follow_up_started", {"reply_id": reply["id"], "trigger": trigger}
 
         self.repo.update_run(run_id, status="running", pending_escalation=None)

@@ -10,8 +10,10 @@ from openai import OpenAI
 from openai.types.chat import ChatCompletion
 
 from athena.models import (
+    IMAGE_UNAVAILABLE,
     CompletionRequest,
     CompletionResponse,
+    ImageData,
     Message,
     StopReason,
     ToolCall,
@@ -34,12 +36,27 @@ _FINISH: dict[str, StopReason] = {
 }
 
 
-def to_chat_messages(system: str, messages: list[Message]) -> list[dict[str, Any]]:
+def _user_content(msg: Message, images: dict[str, ImageData] | None) -> str | list[dict[str, Any]]:
+    if not msg.images:
+        return msg.content
+    parts: list[dict[str, Any]] = []
+    for ref in msg.images:
+        data = (images or {}).get(ref.id)
+        if data is None:
+            parts.append({"type": "text", "text": IMAGE_UNAVAILABLE})
+        else:
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{data.media_type};base64,{data.data_b64}"}})
+    parts.append({"type": "text", "text": msg.content})
+    return parts
+
+
+def to_chat_messages(system: str, messages: list[Message],
+                     images: dict[str, ImageData] | None = None) -> list[dict[str, Any]]:
     """Internal messages -> Chat Completions messages. Each tool result answers its call by ``tool_call_id``."""
     out: list[dict[str, Any]] = [{"role": "system", "content": system}]
     for msg in messages:
         if msg.role == "user":
-            out.append({"role": "user", "content": msg.content})
+            out.append({"role": "user", "content": _user_content(msg, images)})
         elif msg.role == "assistant":
             entry: dict[str, Any] = {"role": "assistant", "content": msg.content or None}
             if msg.tool_calls:
@@ -64,17 +81,19 @@ class ChatCompletionsProvider:
         api_key: str,
         timeout_s: float,
         http_client: httpx2.Client | None = None,
+        reasoning_effort: str | None = None,
     ) -> None:
         self.name = name
         self.model = model
+        self._reasoning_effort = reasoning_effort
         # Local servers ignore the key, but the SDK requires one.
         self._client = OpenAI(api_key=api_key or "not-needed", base_url=base_url, timeout=timeout_s, max_retries=0,
                               http_client=http_client)
 
     def build_request(self, request: CompletionRequest) -> dict[str, Any]:
-        return {
+        body: dict[str, Any] = {
             "model": self.model,
-            "messages": to_chat_messages(request.system, request.messages),
+            "messages": to_chat_messages(request.system, request.messages, request.images),
             "tools": [
                 {"type": "function",
                  "function": {"name": spec.name, "description": spec.description, "parameters": spec.parameters}}
@@ -83,6 +102,13 @@ class ChatCompletionsProvider:
             "tool_choice": "auto",
             "max_tokens": request.max_output_tokens,
         }
+        if self._reasoning_effort is not None:
+            # OpenRouter takes a unified reasoning object; Groq, xAI, Ollama and others take the OpenAI field.
+            if self.name == "openrouter":
+                body["extra_body"] = {"reasoning": {"effort": self._reasoning_effort}}
+            else:
+                body["reasoning_effort"] = self._reasoning_effort
+        return body
 
     def complete(self, request: CompletionRequest) -> CompletionResponse:
         body = self.build_request(request)

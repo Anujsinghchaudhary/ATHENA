@@ -12,20 +12,25 @@ from tests.support import stack
 from tests.support.console import open_console
 from tests.support.scenario import EXPECTED_LLM_CALLS, TASK
 
+QUESTION = "Should I go ahead and create the ticket and send the notification?"
 
-def decide_in_ui(token: str, run_id: str, decision: str, comment: str) -> AppTest:
-    """Sign in, open the run from the sidebar history, and decide it with the confirmation dialog."""
+
+def decide_in_ui(token: str, run_id: str, decision: str) -> AppTest:
+    """Sign in, open the run from the sidebar history, and answer the agent's question with a suggestion chip
+    (and the confirmation dialog). The chip's text is recorded as the decision comment."""
     at = open_console(token)
     # The sidebar lists runs waiting for review, then the history by day.
     assert any(c.value.endswith(tuple(f"Needs review · {n}" for n in range(1, 500))) for c in at.sidebar.caption)
     at.button(key=f"hist-{run_id}").click().run()
     assert at.query_params.get("id") == run_id
-    # The conversation shows every proposed action with its arguments above the review bar.
+    # The conversation shows every proposed action with its arguments, then the agent's question.
     shown = [m.value for m in at.markdown]
-    assert any("Review required" in m for m in shown)
     assert any("Create ticket" in m for m in shown) and any("Send notification" in m for m in shown)
     assert any(t.value == "incidents" for t in at.text)  # the notification's channel argument
-    at.text_area(key="comment").input(comment)
+    assert any(t.value == QUESTION for t in at.text)
+    assert not [a for a in at.text_area if a.key == "comment"]  # no review card
+    at.button(key="review-context").click().run()  # "Show me what you saw"
+    assert any(c.value == "Instructions from the supervisor" for c in at.caption)
     at.button(key=decision).click().run()  # opens the confirmation dialog (default preference)
     assert any(b.key == "confirm-decision" for b in at.button)
     at.button(key="confirm-decision").click().run()
@@ -64,14 +69,14 @@ def test_paused_runs_survive_a_full_restart_and_follow_the_reviewer_decision(api
         assert detail["status"] == "awaiting_approval"
         assert detail["pending_escalation"]["id"] == escalations[run_id]
 
-    decide_in_ui(reviewer_token, approved, "approve", "Matches the runbook.")
-    decide_in_ui(reviewer_token, rejected, "reject", "Duplicate of the first run.")
+    decide_in_ui(reviewer_token, approved, "approve")
+    decide_in_ui(reviewer_token, rejected, "reject")
 
     done_approved = fresh.wait_for(approved, {"completed", "rejected", "failed"})
     done_rejected = fresh.wait_for(rejected, {"completed", "rejected", "failed"})
     assert done_approved["status"] == "completed", done_approved.get("error")
     assert done_rejected["status"] == "rejected", done_rejected.get("error")
-    assert "Duplicate of the first run." in done_rejected["final_answer"]
+    assert "No, don't do that" in done_rejected["final_answer"]  # the chip text is the comment
     assert done_approved["step_count"] == EXPECTED_LLM_CALLS
 
     with stack.db_connect() as db:

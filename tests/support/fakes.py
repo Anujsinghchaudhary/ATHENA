@@ -55,7 +55,7 @@ class ScriptedProvider:
 
 class GraphHarness:
     def __init__(self, script: dict[str, list[CompletionResponse]], *, max_steps: int = 12,
-                 search: FakeSearch | None = None) -> None:
+                 search: FakeSearch | None = None, images: Any = None, vision: bool = True) -> None:
         self.settings = Settings(max_steps=max_steps)
         self.provider = ScriptedProvider(script)
         self.executor = InMemoryToolExecutor(search=search or FakeSearch())
@@ -67,16 +67,29 @@ class GraphHarness:
             executor=self.executor,
             memory=self.memory,
             audit=lambda run_id, actor, event, data: self.events.append((actor, event, data)),
+            images=images,
+            vision_for=lambda _ref: vision,
         )
         self.graph = compile_graph(deps, InMemorySaver())
         self.run_id = str(uuid.uuid4())
         self.config = {"configurable": {"thread_id": self.run_id}, "recursion_limit": recursion_limit(max_steps)}
         self.max_steps = max_steps
 
-    def start(self, task: str = "Investigate the EU checkout failures.", owner: str | None = None) -> dict[str, Any]:
+    def start(self, task: str = "Investigate the EU checkout failures.", owner: str | None = None,
+              agent_profile: dict[str, Any] | None = None) -> dict[str, Any]:
         self.graph.invoke(
             initial_state(run_id=self.run_id, task=task, provider="scripted", max_steps=self.max_steps,
-                          owner=owner),
+                          owner=owner, agent_profile=agent_profile),
+            self.config,
+            durability="sync",
+        )
+        return self.state()
+
+    def start_with_images(self, task: str, images: list[dict[str, Any]]) -> dict[str, Any]:
+        """Start a run whose task has these image references (as athena.runner does)."""
+        self.graph.invoke(
+            initial_state(run_id=self.run_id, task=task, provider="scripted", max_steps=self.max_steps,
+                          images=images),
             self.config,
             durability="sync",
         )

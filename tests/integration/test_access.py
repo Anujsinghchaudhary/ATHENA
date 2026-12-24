@@ -221,6 +221,8 @@ def _owned(db, user: str, run_ids: list[str]) -> dict[str, Any]:
         "sessions": count("SELECT count(*) AS n FROM user_sessions WHERE username = %s"),
         "preferences": count("SELECT count(*) AS n FROM user_preferences WHERE username = %s"),
         "connections": count("SELECT count(*) AS n FROM provider_connections WHERE owner = %s"),
+        "skills": count("SELECT count(*) AS n FROM skills WHERE owner = %s"),
+        "agents": count("SELECT count(*) AS n FROM custom_agents WHERE owner = %s"),
         # By run id and by actor: the runs are gone, so a join through them would always count 0.
         "audit": count("SELECT count(*) AS n FROM audit_log WHERE run_id = ANY(%s::uuid[]) OR actor = %s", run_ids,
                        f"user:{user}"),
@@ -235,6 +237,10 @@ def test_guest_cleanup_removes_only_guests_who_are_gone(db, provider):
     db.execute("INSERT INTO audit_log (actor, event) VALUES (%s, 'guest_session_started')", (f"user:{gone}",))
     db.execute("INSERT INTO user_preferences (username, preferences) VALUES (%s, '{}')", (gone,))
     insert_connection(db, gone, provider.base_url)
+    db.execute("INSERT INTO skills (id, owner, name, description, instructions, source) "
+               "VALUES (%s, %s, 'gone-skill', 'd', 'i', 'upload')", (str(uuid.uuid4()), gone))
+    db.execute("INSERT INTO custom_agents (id, owner, name, instructions) VALUES (%s, %s, 'Gone agent', 'i')",
+               (str(uuid.uuid4()), gone))
 
     busy = f"guest:{uuid.uuid4().hex}"
     stack.insert_session(db, busy, "guest", expires_in_hours=-72)
@@ -245,7 +251,8 @@ def test_guest_cleanup_removes_only_guests_who_are_gone(db, provider):
     try:
         output = stack.compose("exec", "-T", "worker", "python", "-m", "athena.cli", "purge-guests")
         assert "purged" in output
-        assert _owned(db, gone, [gone_run]) == {"runs": 0, "sessions": 0, "preferences": 0, "connections": 0, "audit": 0}
+        assert _owned(db, gone, [gone_run]) == {"runs": 0, "sessions": 0, "preferences": 0, "connections": 0,
+                                                "skills": 0, "agents": 0, "audit": 0}
         assert db.execute("SELECT count(*) AS n FROM runs WHERE id = %s", (busy_run,)).fetchone()["n"] == 1
         assert _owned(db, busy, [busy_run])["sessions"] == 1
         assert current.run(current_run)["id"] == current_run  # a current guest keeps everything

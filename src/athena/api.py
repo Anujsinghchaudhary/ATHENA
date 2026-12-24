@@ -8,7 +8,8 @@ Auth: ``Authorization: Bearer <token>``. Three kinds of token, all stored as SHA
 * Google sessions from ``POST /auth/google``, which verifies a Google ID token. Verified emails listed in
   ``ATHENA_ADMIN_EMAILS`` are admins.
 
-Everyone sees and decides only their own runs and connections; admins see and decide all runs and manage shared
+Everyone sees and decides only their own runs and connections, and sees only their own skills and custom agents;
+admins see and decide all runs and manage shared
 connections. Runs on shared models (the server's providers, shared connections) count against a daily limit for
 guests and Google users; runs on a user's own key do not. A run or connection the caller may not see is a 404.
 """
@@ -16,6 +17,7 @@ guests and Google users; runs on a user's own key do not. A run or connection th
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
@@ -33,8 +35,18 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from athena import images, skills
+from athena.agents import (
+    AGENT_NAME,
+    MAX_SKILLS_PER_RUN,
+    build_profile,
+    compose_instructions,
+)
 from athena.auth import identity as access
 from athena.auth.google import (
     MAX_TOKEN_CHARS,
@@ -43,20 +55,24 @@ from athena.auth.google import (
     InvalidIdToken,
 )
 from athena.auth.identity import Identity
-from athena.config import ProviderName, Settings, get_settings
+from athena.config import IMAGE_MAX_BYTES_CEILING, ProviderName, Settings, get_settings
 from athena.connections import catalog, probe, secrets
 from athena.connections.store import ConnectionStore, DuplicateName
 from athena.db import create_pool
+from athena.library import DuplicateName as DuplicateAgentName
+from athena.library import LibraryStore, LimitReached
 from athena.logging_setup import configure_logging
 from athena.preferences import UserPreferences
-from athena.providers import refs
+from athena.providers import capabilities, refs
 from athena.queue import enqueue_advance, make_celery
 from athena.repository import (
     RUN_STATUSES,
     DecisionConflict,
+    NewAttachment,
     QuotaExceeded,
     ReplyConflict,
     Repository,
+    attachment_view,
 )
 from athena.runner import provider_model
 from athena.tracing import get_tracer, init_tracing, run_context
@@ -73,6 +89,7 @@ class AppState:
     repo: Repository
     celery: Any
     connections: ConnectionStore
+    library: LibraryStore
     google: GoogleVerifier | None = None
 
 
@@ -84,7 +101,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     pool = create_pool(settings, min_size=1, max_size=10, name="athena-api")
     google = GoogleVerifier(settings.google_client_id, settings.google_jwks_url) if settings.google_client_id else None
     app.state.athena = AppState(settings=settings, repo=Repository(pool), celery=make_celery(settings),
-                                connections=ConnectionStore(pool, settings), google=google)
+                                connections=ConnectionStore(pool, settings), library=LibraryStore(pool),
+                                google=google)
     try:
         yield
     finally:
@@ -92,6 +110,86 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="ATHENA API", version="0.1.0", lifespan=lifespan)
+
+# Upper bounds for request validation; the ATHENA_IMAGE_* settings (checked per request) are at most these.
+MAX_IMAGE_B64_CHARS = 4 * -(-IMAGE_MAX_BYTES_CEILING // 3)
+MAX_IMAGES_PER_REQUEST = 16
+_JSON_OVERHEAD_BYTES = 1024 * 1024
+
+
+def max_body_bytes(settings: Settings) -> int:
+    """The largest request body: a message with the most images at the largest size, base64 encoded."""
+    per_image = 4 * -(-settings.image_max_bytes // 3)
+    return settings.image_max_per_message * per_image + _JSON_OVERHEAD_BYTES
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class BodySizeLimit:
+    """413 for bodies over ``max_body_bytes``: by Content-Length before anything is read, or while counting a
+    chunked body (buffered up to the limit, then passed on)."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    @staticmethod
+    async def _reject(send: Any, limit: int) -> None:
+        body = json.dumps({"detail": {"code": "request_too_large",
+                                      "message": f"the request is larger than {limit:,} bytes"}}).encode()
+        await send({"type": "http.response.start", "status": 413,
+                    "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body})
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.inner(scope, receive, send)
+            return
+        limit = max_body_bytes(get_settings())
+        headers = dict(scope.get("headers") or [])
+        length = headers.get(b"content-length")
+        if length is not None:
+            try:
+                too_large = int(length) > limit
+            except ValueError:
+                too_large = False
+            if too_large:
+                await self._reject(send, limit)
+                return
+            await self.inner(scope, receive, send)
+            return
+        if scope.get("method") in ("GET", "HEAD", "DELETE", "OPTIONS"):
+            await self.inner(scope, receive, send)
+            return
+        messages, received = [], 0
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request":
+                break
+            received += len(message.get("body", b""))
+            if received > limit:
+                await self._reject(send, limit)
+                return
+            if not message.get("more_body"):
+                break
+
+        async def replay() -> Any:
+            return messages.pop(0) if messages else await receive()
+
+        await self.inner(scope, replay, send)
+
+
+app.add_middleware(BodySizeLimit)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's 422 without the ``input`` it normally echoes, which could be image data or a secret."""
+    errors = [{"loc": list(error.get("loc", ())), "msg": error.get("msg", ""), "type": error.get("type", "")}
+              for error in exc.errors()]
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, content={"detail": jsonable_encoder(errors)})
 
 
 def state(request: Request) -> AppState:
@@ -125,15 +223,57 @@ def _not_found(what: str) -> HTTPException:
     return HTTPException(status.HTTP_404_NOT_FOUND, f"{what} not found")
 
 
+class ImageIn(BaseModel):
+    """An attached image. The bytes decide the format (athena.images); ``media_type`` is only the client's claim."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    media_type: str = Field(default="", max_length=100)
+    data_b64: str = Field(min_length=1, max_length=MAX_IMAGE_B64_CHARS)
+    filename: str = Field(default="", max_length=500)
+
+
 class RunCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     task: str = Field(min_length=1, max_length=4000)
+    # Images for the agents to look at; at most ATHENA_IMAGE_MAX_PER_MESSAGE, on a model with vision.
+    images: list[ImageIn] = Field(default_factory=list, max_length=MAX_IMAGES_PER_REQUEST)
     provider: ProviderName | None = None
     # A value from GET /models: "openai", "anthropic", or "connection:<id>/<model>". Takes precedence over provider.
+    # "auto" picks the most efficient free model (GET /models "auto").
     model_ref: str | None = Field(default=None, max_length=400)
+    # One of the chosen model's GET /models "reasoning_efforts"; None uses the server setting.
+    reasoning_effort: capabilities.ReasoningEffort | None = None
     # LLM calls allowed before the run asks a reviewer for more; at most the server's ATHENA_MAX_STEPS.
     max_steps: int | None = Field(default=None, ge=2, le=100)
+    # The caller's custom agent and extra skills (GET /agents, GET /skills); the run keeps a snapshot of them.
+    agent_id: uuid.UUID | None = None
+    skill_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_SKILLS_PER_RUN)
+
+
+class SkillUpload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # The SKILL.md text; the console reads uploaded .md and .zip files into it (athena.skills.skill_text_from_upload).
+    content: str = Field(min_length=1, max_length=skills.MAX_SKILL_BYTES)
+
+
+class SkillInstall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=500)
+
+
+class AgentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=40)
+    description: str = Field(default="", max_length=200)
+    role: str = Field(default="", max_length=4000)
+    rules: str = Field(default="", max_length=4000)
+    style: str = Field(default="", max_length=1000)
+    skill_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_SKILLS_PER_RUN)
 
 
 class ConnectionIn(BaseModel):
@@ -159,6 +299,7 @@ class ReplyIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message: str = Field(min_length=1, max_length=4000)
+    images: list[ImageIn] = Field(default_factory=list, max_length=MAX_IMAGES_PER_REQUEST)
 
 
 class GoogleSignIn(BaseModel):
@@ -169,6 +310,8 @@ class GoogleSignIn(BaseModel):
 
 def _summary(run: dict[str, Any]) -> dict[str, Any]:
     escalation = run.get("pending_escalation")
+    profile = run.get("agent_profile") or {}
+    agent = profile.get("agent")
     return {
         "id": str(run["id"]),
         "task": run["task"],
@@ -177,6 +320,10 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
         "status": run["status"],
         "created_by": run["created_by"],
         "shared_model": bool(run.get("shared_model")),
+        "reasoning_effort": run.get("reasoning_effort"),
+        # Names only: the instructions stay in the run's snapshot.
+        "agent": {"id": agent["id"], "name": agent["name"]} if agent else None,
+        "skills": [skill["name"] for skill in profile.get("skills") or []],
         "step_count": run["step_count"],
         "max_steps": run["max_steps"],
         "final_answer": run["final_answer"],
@@ -309,17 +456,36 @@ def server_config(request: Request, user: User) -> dict[str, Any]:
         },
         "max_steps": settings.max_steps,
         "max_task_chars": settings.max_task_chars,
+        "image_max_per_message": settings.image_max_per_message,
+        "image_max_bytes": settings.image_max_bytes,
     }
 
 
 # Models and provider connections -------------------------------------------------------------------------
+_SERVER_FAMILIES = {"openai": "openai_responses", "anthropic": "anthropic"}
+
+
+def _described(option: dict[str, Any], family: str, settings: Settings) -> dict[str, Any]:
+    """The option plus what the picker shows: tier (free/paid), company (logo), reasoning efforts and vision."""
+    efforts = capabilities.reasoning_efforts(family, option["provider"], option["model"],
+                                             server=option["source"] == "server")
+    return {
+        **option,
+        "tier": capabilities.tier(option),
+        "company": capabilities.company(option["provider"], option["model"]),
+        "reasoning_efforts": list(efforts),
+        "default_effort": capabilities.default_effort(efforts, capabilities.configured_effort(family, settings)),
+        "vision": capabilities.supports_vision(family, option["provider"], option["model"]),
+    }
+
+
 def _server_models(st: AppState) -> list[dict[str, Any]]:
     """The providers configured by environment variables. Replay mode serves them from recordings."""
     options = []
     for name in refs.SERVER_PROVIDERS:
         secret = st.settings.openai_api_key if name == "openai" else st.settings.anthropic_api_key
         available = st.settings.llm_mode == "replay" or (secret is not None and bool(secret.get_secret_value()))
-        options.append({
+        options.append(_described({
             "ref": name,
             "provider": name,
             "provider_label": "OpenAI" if name == "openai" else "Anthropic",
@@ -329,7 +495,7 @@ def _server_models(st: AppState) -> list[dict[str, Any]]:
             "available": available,
             "default": name == st.settings.default_provider,
             "shared": True,
-        })
+        }, _SERVER_FAMILIES[name], st.settings))
     return options
 
 
@@ -338,8 +504,10 @@ def _connection_models(st: AppState, user: Identity) -> list[dict[str, Any]]:
     for connection in st.connections.list_runnable(user.username):
         if connection["status"] != "connected" or not connection["runnable"]:
             continue
+        preset = catalog.BY_KEY.get(connection["preset"])
+        family = preset.family if preset else "chat_completions"
         for model in connection["models"]:
-            options.append({
+            options.append(_described({
                 "ref": refs.connection_ref(connection["id"], model),
                 "provider": connection["preset"],
                 "provider_label": connection["name"],
@@ -349,19 +517,69 @@ def _connection_models(st: AppState, user: Identity) -> list[dict[str, Any]]:
                 "available": True,
                 "default": False,
                 "shared": connection["shared"],
-            })
+            }, family, st.settings))
     return options
 
 
-def _resolve_model(st: AppState, body: RunCreate, user: Identity) -> tuple[str, str, str | None, bool]:
-    """(provider, model, connection_id, shared_model) for a new run."""
+@dataclass(frozen=True)
+class ResolvedModel:
+    provider: str
+    model: str
+    connection_id: str | None
+    shared_model: bool
+    reasoning_effort: str | None
+    vision: bool = False
+
+
+def _auto_pick(st: AppState, user: Identity, options: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The Auto model for this caller: shared models only while the caller has daily free runs left."""
+    quota = _quota(st, user)
+    return capabilities.pick_auto(options, shared_quota_left=quota is None or quota["remaining"] > 0)
+
+
+def _concrete_ref(st: AppState, body: RunCreate, user: Identity) -> str:
     ref = body.model_ref or body.provider or st.settings.default_provider
+    if ref != refs.AUTO:
+        return ref
+    picked = _auto_pick(st, user, _server_models(st) + _connection_models(st, user))
+    if picked is not None and body.images and not picked.get("vision"):
+        # Images need a model that can see them: the most efficient free one with vision, if there is one.
+        vision = [o for o in _server_models(st) + _connection_models(st, user) if o.get("vision")]
+        picked = _auto_pick(st, user, vision) or picked
+    if picked is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "no free model is available for Auto")
+    return str(picked["ref"])
+
+
+def _checked_effort(effort: str | None, efforts: tuple[str, ...], model: str, *, auto: bool = False) -> str | None:
+    """The run's effort. With Auto the server may pick another model than the page showed, so an effort that
+    model lacks is dropped (the run uses its setting) instead of refusing a model the caller never chose."""
+    if effort is None:
+        return None
+    if effort not in efforts and auto:
+        return None
+    if not efforts:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"{model} does not support a reasoning effort; leave reasoning_effort out")
+    if effort not in efforts:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"{model} accepts reasoning effort {', '.join(efforts)}, not {effort}")
+    return effort
+
+
+def _resolve_model(st: AppState, body: RunCreate, user: Identity) -> ResolvedModel:
+    """The provider, model, connection and validated reasoning effort for a new run."""
+    auto = (body.model_ref or body.provider) == refs.AUTO
     try:
-        parsed = refs.parse(ref)
+        parsed = refs.parse(_concrete_ref(st, body, user))
     except ValueError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "unknown model; pick one from GET /models") from exc
     if isinstance(parsed, str):
-        return parsed, provider_model(st.settings, parsed), None, True  # type: ignore[arg-type]
+        model = provider_model(st.settings, parsed)  # type: ignore[arg-type]
+        efforts = capabilities.reasoning_efforts(_SERVER_FAMILIES[parsed], parsed, model, server=True)
+        return ResolvedModel(parsed, model, None, True,
+                             _checked_effort(body.reasoning_effort, efforts, model, auto=auto),
+                             capabilities.supports_vision(_SERVER_FAMILIES[parsed], parsed, model))
     connection = st.connections.get_usable(parsed.connection_id, user.username)
     if connection is None:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "that provider connection does not exist")
@@ -371,14 +589,23 @@ def _resolve_model(st: AppState, body: RunCreate, user: Identity) -> tuple[str, 
     if connection["status"] != "connected" or parsed.model not in connection["models"]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"{connection['name']} does not offer that model; verify the connection again")
-    return connection["preset"], parsed.model, connection["id"], connection["shared"]
+    preset = catalog.BY_KEY.get(connection["preset"])
+    family = preset.family if preset else "chat_completions"
+    efforts = capabilities.reasoning_efforts(family, connection["preset"], parsed.model)
+    return ResolvedModel(connection["preset"], parsed.model, connection["id"], connection["shared"],
+                         _checked_effort(body.reasoning_effort, efforts, parsed.model, auto=auto),
+                         capabilities.supports_vision(family, connection["preset"], parsed.model))
 
 
 @app.get("/models")
 def list_models(request: Request, user: User) -> dict[str, Any]:
-    """Every model the caller can run on: the server's providers, then each verified usable connection's models."""
+    """Every model the caller can run on: the server's providers, then each verified usable connection's models.
+    ``auto.ref`` is the model ``model_ref="auto"`` runs on now (None when no free model is available)."""
     st = state(request)
-    return {"llm_mode": st.settings.llm_mode, "models": _server_models(st) + _connection_models(st, user)}
+    options = _server_models(st) + _connection_models(st, user)
+    picked = _auto_pick(st, user, options)
+    return {"llm_mode": st.settings.llm_mode, "models": options,
+            "auto": {"ref": picked["ref"] if picked else None}}
 
 
 @app.get("/providers")
@@ -487,7 +714,208 @@ def delete_connection(connection_id: uuid.UUID, request: Request, user: User) ->
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# Skills and custom agents ----------------------------------------------------------------------------------
+# Saved per user. A skill is only SKILL.md text that is added to the agents' prompts; nothing in it runs.
+def _unprocessable(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+
+
+def _save_skill(st: AppState, user: Identity, text: str, source: str, source_url: str | None,
+                response: Response) -> dict[str, Any]:
+    try:
+        parsed = skills.parse_skill_md(text)
+    except skills.InvalidSkill as exc:
+        raise _unprocessable(str(exc)) from exc
+    try:
+        skill, created = st.library.save_skill(user.username, parsed, source, source_url)
+    except LimitReached as exc:
+        raise _unprocessable(f"you already have {skills.MAX_SKILLS_PER_USER} skills, the most ATHENA keeps; "
+                             "remove one first") from exc
+    response.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+    st.repo.audit(None, f"user:{user.username}", "skill_installed", {"skill_id": skill["id"], "source": source})
+    # Skills are keyed by name, so say whether this replaced the caller's skill of the same name.
+    return {**skill, "created": created}
+
+
+@app.get("/skills")
+def list_skills(request: Request, user: User) -> list[dict[str, Any]]:
+    """The caller's skills, without their instructions."""
+    return state(request).library.list_skills(user.username)
+
+
+@app.get("/skills/{skill_id}")
+def get_skill(skill_id: uuid.UUID, request: Request, user: User) -> dict[str, Any]:
+    skill = state(request).library.get_skill(str(skill_id), user.username)
+    if skill is None:
+        raise _not_found("skill")
+    return skill
+
+
+@app.post("/skills", status_code=status.HTTP_201_CREATED)
+def upload_skill(body: SkillUpload, request: Request, response: Response, user: User) -> dict[str, Any]:
+    """Install a SKILL.md. A skill with the same name is updated (200) instead of added (201)."""
+    return _save_skill(state(request), user, body.content, "upload", None, response)
+
+
+@app.post("/skills/github", status_code=status.HTTP_201_CREATED)
+def install_github_skill(body: SkillInstall, request: Request, response: Response, user: User) -> dict[str, Any]:
+    """Install the SKILL.md at a GitHub address. Only raw.githubusercontent.com is ever requested."""
+    st = state(request)
+    try:
+        text = skills.fetch_github_skill(body.url, timeout_s=st.settings.skill_fetch_timeout_s)
+    except ValueError as exc:  # InvalidSkill: an address ATHENA does not accept, or no SKILL.md there
+        raise _unprocessable(str(exc)) from exc
+    except skills.SkillFetchError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+    return _save_skill(st, user, text, "github", skills.github_address(body.url), response)
+
+
+@app.delete("/skills/{skill_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_skill(skill_id: uuid.UUID, request: Request, user: User) -> Response:
+    """Remove a skill; it is also taken out of the caller's agents. Runs keep their own snapshot."""
+    st = state(request)
+    if not st.library.delete_skill(str(skill_id), user.username):
+        raise _not_found("skill")
+    st.repo.audit(None, f"user:{user.username}", "skill_removed", {"skill_id": str(skill_id)})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _owned_skills(st: AppState, user: Identity, skill_ids: list[str]) -> list[dict[str, Any]]:
+    """The caller's skills for ``skill_ids`` (deduplicated, in order); 422 when any is not theirs."""
+    wanted = list(dict.fromkeys(skill_ids))
+    found = st.library.get_skills(wanted, user.username)
+    if len(found) != len(wanted):
+        raise _unprocessable("unknown skill; pick one from GET /skills")
+    return found
+
+
+def _agent_fields(st: AppState, user: Identity, body: AgentIn) -> dict[str, Any]:
+    name = body.name.strip()
+    if not AGENT_NAME.fullmatch(name):
+        raise _unprocessable("an agent name has 1 to 40 letters, digits, spaces, dots, hyphens or underscores, "
+                             "starting with a letter or digit")
+    found = _owned_skills(st, user, [str(skill_id) for skill_id in body.skill_ids])
+    role, rules, style = body.role.strip(), body.rules.strip(), body.style.strip()
+    instructions = compose_instructions(name, role, rules, style)
+    try:  # refuse now an agent that every run would refuse later
+        build_profile({"id": "", "name": name, "instructions": instructions}, found)
+    except ValueError as exc:
+        raise _unprocessable(str(exc)) from exc
+    return {"name": name, "description": body.description.strip(), "role": role, "rules": rules, "style": style,
+            "instructions": instructions, "skill_ids": [skill["id"] for skill in found]}
+
+
+_DUPLICATE_AGENT = "an agent with this name already exists; choose another name"
+
+
+@app.get("/agents")
+def list_agents(request: Request, user: User) -> list[dict[str, Any]]:
+    return state(request).library.list_agents(user.username)
+
+
+@app.post("/agents", status_code=status.HTTP_201_CREATED)
+def create_agent(body: AgentIn, request: Request, user: User) -> dict[str, Any]:
+    """Save a custom agent built from the agent builder's fields."""
+    st = state(request)
+    fields = _agent_fields(st, user, body)
+    try:
+        agent = st.library.create_agent(user.username, fields)
+    except DuplicateAgentName as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, _DUPLICATE_AGENT) from exc
+    except LimitReached as exc:
+        raise _unprocessable("you already have the most custom agents ATHENA keeps; remove one first") from exc
+    st.repo.audit(None, f"user:{user.username}", "agent_saved", {"agent_id": agent["id"], "created": True})
+    return agent
+
+
+@app.put("/agents/{agent_id}")
+def update_agent(agent_id: uuid.UUID, body: AgentIn, request: Request, user: User) -> dict[str, Any]:
+    st = state(request)
+    if st.library.get_agent(str(agent_id), user.username) is None:
+        raise _not_found("agent")
+    fields = _agent_fields(st, user, body)
+    try:
+        agent = st.library.update_agent(str(agent_id), user.username, fields)
+    except DuplicateAgentName as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, _DUPLICATE_AGENT) from exc
+    if agent is None:
+        raise _not_found("agent")
+    st.repo.audit(None, f"user:{user.username}", "agent_saved", {"agent_id": agent["id"], "created": False})
+    return agent
+
+
+@app.delete("/agents/{agent_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_agent(agent_id: uuid.UUID, request: Request, user: User) -> Response:
+    st = state(request)
+    if not st.library.delete_agent(str(agent_id), user.username):
+        raise _not_found("agent")
+    st.repo.audit(None, f"user:{user.username}", "agent_removed", {"agent_id": str(agent_id)})
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+def _run_profile(st: AppState, body: RunCreate, user: Identity) -> dict[str, Any] | None:
+    """The snapshot of the chosen agent and skills a new run keeps (the agent's skills, then the extra ones)."""
+    agent = None
+    skill_ids: list[str] = []
+    if body.agent_id is not None:
+        agent = st.library.get_agent(str(body.agent_id), user.username)
+        if agent is None:
+            raise _unprocessable("unknown agent; pick one from GET /agents")
+        skill_ids.extend(agent["skill_ids"])
+    skill_ids = list(dict.fromkeys([*skill_ids, *(str(skill_id) for skill_id in body.skill_ids)]))
+    if len(skill_ids) > MAX_SKILLS_PER_RUN:
+        raise _unprocessable(f"a run can use at most {MAX_SKILLS_PER_RUN} skills, the agent's included")
+    try:
+        return build_profile(agent, _owned_skills(st, user, skill_ids))
+    except ValueError as exc:
+        raise _unprocessable(str(exc)) from exc
+
+
 # Runs -----------------------------------------------------------------------------------------------------
+NO_VISION = "model_does_not_support_images"
+
+
+def _image_error(code: str, message: str, status_code: int = status.HTTP_422_UNPROCESSABLE_ENTITY) -> HTTPException:
+    return HTTPException(status_code, {"code": code, "message": message})
+
+
+def _attachments(st: AppState, uploads: list[ImageIn], *, vision: bool, model: str) -> list[NewAttachment]:
+    """Decode and normalize the request's images. Error details carry a code and never the image data."""
+    if not uploads:
+        return []
+    if not vision:
+        raise _image_error(NO_VISION, f"{model} cannot view images; pick a model with image support or remove them")
+    if len(uploads) > st.settings.image_max_per_message:
+        raise _image_error("too_many_images", f"attach at most {st.settings.image_max_per_message} images "
+                           "to one message")
+    limits = images.ImageLimits.from_settings(st.settings)
+    found: list[NewAttachment] = []
+    for number, upload in enumerate(uploads, start=1):
+        try:
+            normalized = images.normalize_image(images.decode_base64(upload.data_b64, limits), limits)
+        except images.ImageRejected as exc:
+            status_code = (status.HTTP_413_CONTENT_TOO_LARGE if exc.code == "image_too_large"
+                           else status.HTTP_422_UNPROCESSABLE_ENTITY)
+            prefix = f"image {number}: " if len(uploads) > 1 else ""
+            raise _image_error(exc.code, f"{prefix}{exc.message}", status_code) from exc
+        found.append((normalized, images.safe_filename(upload.filename)))
+    return found
+
+
+def _run_vision(st: AppState, run: dict[str, Any]) -> bool:
+    """Whether the run's model can view images (a reply continues on the run's model)."""
+    if run.get("connection_id"):
+        connection = st.connections.get(str(run["connection_id"]))
+        family = (connection or {}).get("family")
+        return bool(family) and capabilities.supports_vision(family, run["provider"], run["model"])
+    family = _SERVER_FAMILIES.get(run["provider"])
+    return family is not None and capabilities.supports_vision(family, run["provider"], run["model"])
+
+
+def _attachments_audit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [attachment_view(row) for row in rows]
+
+
 def _quota_error(st: AppState, user: Identity, exc: QuotaExceeded) -> HTTPException:
     now = datetime.now(UTC)
     retry_after = max(1, int((access.quota_resets_at(now) - now).total_seconds()))
@@ -511,18 +939,23 @@ def create_run(
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, f"max_steps cannot exceed the server limit of {st.settings.max_steps}"
         )
-    provider, model, connection_id, shared_model = _resolve_model(st, body, user)
+    resolved = _resolve_model(st, body, user)
+    attachments = _attachments(st, body.images, vision=resolved.vision, model=resolved.model)
+    agent_profile = _run_profile(st, body, user)
     try:
         run, created = st.repo.create_run(
             task=body.task,
-            provider=provider,
-            model=model,
+            provider=resolved.provider,
+            model=resolved.model,
             max_steps=body.max_steps or st.settings.max_steps,
             created_by=user.username,
             idempotency_key=f"{user.username}:{idempotency_key}" if idempotency_key else None,
-            connection_id=connection_id,
-            shared_model=shared_model,
+            connection_id=resolved.connection_id,
+            shared_model=resolved.shared_model,
             daily_limit=access.daily_limit(user, st.settings),
+            reasoning_effort=resolved.reasoning_effort,
+            agent_profile=agent_profile,
+            attachments=attachments,
         )
     except QuotaExceeded as exc:
         raise _quota_error(st, user, exc) from exc
@@ -530,7 +963,10 @@ def create_run(
     if not created:
         response.status_code = status.HTTP_200_OK
         return _summary(run)
-    st.repo.audit(run_id, f"user:{user.username}", "run_created", {"provider": provider})
+    audit: dict[str, Any] = {"provider": resolved.provider}
+    if attachments:
+        audit["attachments"] = _attachments_audit(st.repo.list_attachments(run_id))
+    st.repo.audit(run_id, f"user:{user.username}", "run_created", audit)
     try:
         enqueue_advance(st.celery, run_id, "start")
     except Exception as exc:  # noqa: BLE001 - the run row exists; worker start-up recovery will queue it
@@ -578,11 +1014,40 @@ def get_run(run_id: uuid.UUID, request: Request, user: User) -> dict[str, Any]:
     detail["pending_escalation"] = run["pending_escalation"]
     detail["decisions"] = [_isoformat_values(d, skip="run_id") for d in repo.list_decisions(str(run_id))]
     detail["tool_executions"] = [_isoformat_values(row) for row in repo.list_tool_executions(str(run_id))]
+    detail["attachments"] = [attachment_view(row) for row in repo.list_attachments(str(run_id))]
+    # What the reply bar may attach (a reply continues on the run's model).
+    detail["image_input"] = {"vision": _run_vision(state(request), run),
+                             "max_per_message": state(request).settings.image_max_per_message,
+                             "max_bytes": state(request).settings.image_max_bytes}
     detail["events"] = [
         {"id": e["id"], "ts": e["ts"].isoformat(), "actor": e["actor"], "event": e["event"], "data": e["data"]}
         for e in repo.list_audit(str(run_id))
     ]
     return detail
+
+
+@app.get("/runs/{run_id}/attachments/{attachment_id}")
+def get_attachment(run_id: uuid.UUID, attachment_id: uuid.UUID, request: Request, user: User) -> Response:
+    """An image attached to the run. Whoever may see the run may see its images; anything else is a 404."""
+    repo = state(request).repo
+    _visible_run(repo, str(run_id), user)
+    row = repo.get_attachment(str(run_id), str(attachment_id))
+    if row is None:
+        raise _not_found("attachment")
+    extension = "png" if row["media_type"] == "image/png" else "jpg"
+    return Response(
+        content=bytes(row["data"]),
+        media_type=row["media_type"],
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            # The stored file name is shown as text in the console; the download name is fixed.
+            "Content-Disposition": f'inline; filename="attachment-{str(attachment_id)[:8]}.{extension}"',
+            "Cache-Control": "private, max-age=3600",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cross-Origin-Resource-Policy": "same-site",
+            "ETag": f'"{row["sha256"]}"',
+        },
+    )
 
 
 @app.post("/runs/{run_id}/decision", status_code=status.HTTP_202_ACCEPTED)
@@ -644,9 +1109,10 @@ def reply(run_id: uuid.UUID, body: ReplyIn, request: Request, user: User) -> dic
     if not message or len(message) > st.settings.max_task_chars:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"a reply needs 1 to {st.settings.max_task_chars} characters")
+    attachments = _attachments(st, body.images, vision=_run_vision(st, run), model=run["model"])
     try:
         added = st.repo.add_reply(run_id=str(run_id), created_by=user.username, message=message,
-                                  daily_limit=access.daily_limit(user, st.settings))
+                                  daily_limit=access.daily_limit(user, st.settings), attachments=attachments)
     except KeyError as exc:
         raise _not_found("run") from exc
     except ReplyConflict as exc:

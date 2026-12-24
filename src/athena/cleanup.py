@@ -4,8 +4,8 @@ A guest's history is reachable only from the browser tab that started it, so onc
 (expired or signed out) more than ``ATHENA_GUEST_RETENTION_HOURS`` ago, nobody but an admin can see it. The purge
 then deletes everything the guest owns: runs and everything recorded about them (LangGraph checkpoints, audit
 events, decisions, tool and task ledgers, tickets, notifications), the guest's private connections (encrypted
-keys included), preferences, sessions and run summaries in long-term memory. Guests with a queued or running run
-are skipped until it ends. Ended Google sessions are deleted too; Google users' data stays.
+keys included), skills, custom agents, preferences, sessions and run summaries in long-term memory. Guests with a
+queued or running run are skipped until it ends. Ended Google sessions are deleted too; Google users' data stays.
 
 Runs hourly in the worker (Celery beat) and on demand: ``python -m athena.cli purge-guests``.
 """
@@ -79,6 +79,8 @@ def _delete_guests(conn: Any, usernames: list[str]) -> tuple[list[str], list[str
         "(SELECT id FROM provider_connections WHERE owner = ANY(%s))", (guests,)
     )
     conn.execute("DELETE FROM provider_connections WHERE owner = ANY(%s)", (guests,))
+    conn.execute("DELETE FROM skills WHERE owner = ANY(%s)", (guests,))
+    conn.execute("DELETE FROM custom_agents WHERE owner = ANY(%s)", (guests,))
     conn.execute("DELETE FROM user_preferences WHERE username = ANY(%s)", (guests,))
     conn.execute("DELETE FROM user_sessions WHERE username = ANY(%s)", (guests,))
     return guests, run_ids

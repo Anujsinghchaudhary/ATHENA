@@ -12,6 +12,8 @@ AgentName = Literal["supervisor", "researcher", "operator"]
 SpecialistName = Literal["researcher", "operator"]
 StopReason = Literal["end_turn", "tool_use", "max_tokens", "refusal", "error"]
 EscalationKind = Literal["tool_approval", "step_limit", "invalid_tool_calls"]
+# Stands in for an attached image whose data the request does not carry (deleted, or not loaded).
+IMAGE_UNAVAILABLE = "[image no longer available]"
 
 
 def canonical_json(value: Any) -> str:
@@ -39,18 +41,41 @@ class ToolCall(BaseModel):
         return self.name, canonical_json(self.arguments)
 
 
+class ImageRef(BaseModel):
+    """An image attached to a user message (athena.repository.image_ref). Graph state stores only this reference;
+    the bytes stay in the attachments table and are loaded for each LLM call."""
+
+    model_config = ConfigDict(extra="ignore", frozen=True)
+
+    id: str
+    media_type: str
+    width: int = 0
+    height: int = 0
+    filename: str = ""
+
+
+class ImageData(BaseModel):
+    """An image's bytes for one LLM request, base64 encoded. Never stored in state, checkpoints or the audit log."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    media_type: str
+    data_b64: str
+
+
 class Message(BaseModel):
     """One conversation entry.
 
     ``provider_items`` holds the provider's raw output (OpenAI output items, Anthropic content blocks) so the
     same adapter can replay it unchanged, which both APIs require for reasoning/thinking continuity. Agents
-    never read it.
+    never read it. ``images`` (user messages only) are references; the request carries their data.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["user", "assistant", "tool"]
     content: str = ""
+    images: list[ImageRef] | None = None
     tool_calls: list[ToolCall] = Field(default_factory=list)
     tool_call_id: str | None = None
     tool_name: str | None = None
@@ -75,6 +100,8 @@ class CompletionRequest(BaseModel):
     messages: list[Message]
     tools: list[ToolSpec]
     max_output_tokens: int
+    # Data for the image references in ``messages``, by id (athena.graph.vision.prepare_images).
+    images: dict[str, ImageData] = Field(default_factory=dict)
 
 
 class Usage(BaseModel):

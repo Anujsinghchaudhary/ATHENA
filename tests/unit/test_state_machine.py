@@ -202,6 +202,35 @@ def test_tools_node_refuses_unapproved_side_effects():
     assert update["agent_messages"][-1]["is_error"] is True
 
 
+@pytest.mark.parametrize(("effort", "expected"), [(None, ("openai",)), ("high", ("openai", "high"))])
+def test_the_run_effort_reaches_the_provider_lookup(effort, expected):
+    """Runs without an effort (and checkpoints from before it existed) look the provider up by ref alone."""
+    from athena.graph.nodes import GraphDeps, Nodes
+    from athena.models import Message
+    from athena.tools import InMemoryToolExecutor
+
+    harness = GraphHarness({"supervisor": [text_turn("done")]})
+    lookups = []
+
+    def provider_for(*args):
+        lookups.append(args)
+        return harness.provider
+
+    nodes = Nodes(GraphDeps(settings=harness.settings, provider_for=provider_for,
+                            executor=InMemoryToolExecutor(search=FakeSearch()), memory=None, audit=lambda *a: None))
+    state = _state(reasoning_effort=effort)
+    if effort is None:
+        del state["reasoning_effort"]
+    nodes._call_llm(state, "supervisor", [Message(role="user", content="t")], [])
+    assert lookups == [expected]
+
+
+def test_initial_state_keeps_the_reasoning_effort():
+    assert initial_state(run_id="r", task="t", provider="openai", max_steps=2)["reasoning_effort"] is None
+    assert initial_state(run_id="r", task="t", provider="openai", max_steps=2,
+                         reasoning_effort="low")["reasoning_effort"] == "low"
+
+
 def test_approval_is_bound_to_the_reviewed_arguments():
     """If pending calls differ from what the reviewer saw, nothing is approved."""
     harness = GraphHarness(_operator_flow())

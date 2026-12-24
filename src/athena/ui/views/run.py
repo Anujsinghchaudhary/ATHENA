@@ -1,10 +1,20 @@
 """One run as a conversation: the task, the agents' turns, review requests and decisions, the final answer."""
 
 import json
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
 import streamlit as st
 
-from athena.ui import chat, mindmap_ui, session
+from athena.ui import (
+    attachments,
+    chat,
+    mindmap_ui,
+    preview,
+    preview_panel,
+    review,
+    session,
+)
 from athena.ui import format as fmt
 from athena.ui.client import ApiError
 from athena.ui.components import when
@@ -48,6 +58,12 @@ with st.container(horizontal=True, vertical_alignment="center", key="run-header"
     with st.popover("Details", icon=":material/info:", key="run-details"):
         st.caption("Provider")
         st.text(f"{fmt.provider_label(detail['provider'])} · {detail['model']}")
+        if detail.get("agent") or detail.get("skills"):  # custom agent and skills chosen for this run
+            st.caption("Agent")
+            st.text((detail.get("agent") or {}).get("name") or fmt.DEFAULT_AGENT)
+            if detail.get("skills"):
+                st.caption("Skills")
+                st.text(", ".join(detail["skills"]))
         st.caption("Progress")
         st.progress(min(detail["step_count"] / max(detail["max_steps"], 1), 1.0),
                     text=f"{detail['step_count']} of {detail['max_steps']} LLM steps per approval")
@@ -74,28 +90,58 @@ if st.session_state.get("agent_map_open", False):
     mindmap_ui.panel(run_id, detail)
 
 # Conversation --------------------------------------------------------------------------------------------
-chat.user_message(detail["task"], caption=f"{requester} · {when(detail['created_at'], prefs)}")
 turns = fmt.conversation(detail["events"])
 finished = status in ("completed", "rejected", "failed")
-for index, turn in enumerate(turns):
-    if turn["role"] == "user":
-        if turn.get("kind") == "reply":
-            chat.user_message(turn["data"].get("message", ""), caption=f"{requester} · {when(turn.get('ts'), prefs)}")
-        else:
-            chat.decision_message(turn, prefs)
-        continue
-    last = index == len(turns) - 1
-    if turn["events"] or turn.get("escalation") or (last and status in fmt.ACTIVE):
-        chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE, position=index)
-    if turn.get("answer") and not (last and finished):  # the last answer comes from the run itself, below
-        chat.answer_message(turn["answer"])
-if finished:
-    chat.final_message(detail)
+# When the agents' replies hold something to preview (a page, a picture, code), it opens beside the chat; the
+# reply bar (st.chat_input below) stays outside the columns, pinned to the bottom of the page.
+artifacts = preview.collect_artifacts(preview.model_replies(detail, turns))
+conversation_column: AbstractContextManager[Any]
+if artifacts:
+    conversation_column, preview_column = st.columns([3, 2], gap="medium")
+else:
+    conversation_column, preview_column = nullcontext(), None
+
+with conversation_column:
+    attachments_by_reply: dict[Any, list[dict[str, Any]]] = {}
+    for attachment in detail.get("attachments") or []:
+        attachments_by_reply.setdefault(attachment.get("reply_id"), []).append(attachment)
+    chat.user_message(detail["task"], caption=f"{requester} · {when(detail['created_at'], prefs)}", run_id=run_id,
+                      images=attachments_by_reply.get(None), key="task")
+    review_prompt = review.prompt_for(escalation) if escalation else None
+    # The open review is the last turn that asked for one, when nothing (no decision) came after it.
+    open_review = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].get("escalation")), None)
+    if review_prompt is None or (open_review is not None and open_review < len(turns) - 1):
+        open_review = None
+    for index, turn in enumerate(turns):
+        if turn["role"] == "user":
+            if turn.get("kind") == "reply":
+                reply_id = turn["data"].get("reply_id")
+                chat.user_message(turn["data"].get("message", ""),
+                                  caption=f"{requester} · {when(turn.get('ts'), prefs)}", run_id=run_id,
+                                  images=attachments_by_reply.get(reply_id) if reply_id is not None else None,
+                                  key=f"reply-{index}")
+            else:
+                chat.decision_message(turn, prefs)
+            continue
+        last = index == len(turns) - 1
+        if turn["events"] or turn.get("escalation") or (last and status in fmt.ACTIVE):
+            chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE, position=index,
+                                question=review_prompt.question if review_prompt and index == open_review else None)
+        if turn.get("answer") and not (last and finished):  # the last answer comes from the run itself, below
+            chat.answer_message(turn["answer"], key=f"answer-{index}")
+    if finished:
+        chat.final_message(detail)
+
+if preview_column is not None:
+    with preview_column:
+        preview_panel.render_preview_panel(artifacts, scope=run_id)
 
 
-# Review --------------------------------------------------------------------------------------------------
-def submit(decision: str) -> None:
-    comment = st.session_state.get("comment", "")
+# Review: the agent asks in the chat, the user taps a suggestion or types what to do instead ---------------
+PENDING_REPLIES = "pending_replies"  # {run_id: text} typed during a review, sent once the run has stopped
+
+
+def submit(decision: str, comment: str = "") -> bool:
     try:
         with session.api() as client:
             client.decide(run_id, escalation["id"], decision, comment)
@@ -106,14 +152,14 @@ def submit(decision: str) -> None:
             else f"{detail[:1].upper()}{detail[1:]}." if exc.status == 403
             else f"The decision was not recorded (HTTP {exc.status})."
         )
-        return
-    st.session_state.pop("comment", None)
+        return False
     session.flash("Approved. The run continues." if decision == "approve" else "Rejected. The run stops.",
                   ":material/check_circle:" if decision == "approve" else ":material/block:")
+    return True
 
 
 @st.dialog("Confirm your decision")
-def confirm(decision: str) -> None:
+def confirm(decision: str, label: str) -> None:
     calls = escalation.get("tool_calls", [])
     if decision == "approve" and calls:
         st.markdown(f"**Approve and run {len(calls)} action{'s' if len(calls) != 1 else ''}:**")
@@ -128,49 +174,60 @@ def confirm(decision: str) -> None:
         if st.button("Cancel", key="confirm-cancel"):
             st.rerun()
         if st.button("Approve" if decision == "approve" else "Reject", key="confirm-decision", type="primary"):
-            submit(decision)
+            submit(decision, label)
             st.rerun()
 
 
-if escalation:
-    problem = st.session_state.pop("decision_problem", None)
-    if problem:
-        st.error(problem, icon=":material/error:")
-    with st.container(border=True, key="review-bar"):
-        with st.container(horizontal=True, vertical_alignment="center"):
-            st.markdown("**:material/gavel: Review required**", width="content")
-            st.caption(f"{fmt.ESCALATIONS.get(escalation['kind'], 'Review')} · waiting "
-                       f"{fmt.age(escalation.get('created_at'))}", width="content")
-        context = escalation.get("context") or {}
-        with st.expander("What the agent saw", icon=":material/visibility:"):
-            if context.get("instructions"):
-                st.caption("Instructions from the supervisor")
-                st.text(context["instructions"])
-            for item in context.get("untrusted_context") or []:
-                st.caption("Report or tool result (untrusted data)")
-                st.code(item, language="json", wrap_lines=True)
+def toggle_context() -> None:
+    st.session_state["review_context_open"] = not st.session_state.get("review_context_open", False)
+
+
+def choose(suggestion: review.Suggestion) -> None:
+    if suggestion.decision is None:
+        return
+    if prefs.confirm_decisions:
+        confirm(suggestion.decision, suggestion.label)
+    elif submit(suggestion.decision, suggestion.label):
+        st.rerun()
+
+
+def agent_context() -> None:
+    context = escalation.get("context") or {}
+    with st.chat_message("assistant", avatar=chat.AGENT_AVATAR):
+        if context.get("instructions"):
+            st.caption("Instructions from the supervisor")
+            st.text(context["instructions"])
+        for item in context.get("untrusted_context") or []:
+            st.caption("Report or tool result (untrusted data)")
+            st.code(item, language="json", wrap_lines=True)
+        if not context.get("instructions") and not context.get("untrusted_context"):
+            st.text("Nothing beyond the task and the steps above.")
+
+
+if escalation and review_prompt:
+    with conversation_column:  # the review continues the conversation, so it stays in the chat's column
+        problem = st.session_state.pop("decision_problem", None)
+        if problem:
+            st.error(problem, icon=":material/error:")
+        if st.session_state.get("review_context_open", False):
+            agent_context()
         if session.can_decide(detail):
-            st.text_area("Comment", key="comment", max_chars=2000, height=68, label_visibility="collapsed",
-                         placeholder="Add a comment for the audit log (optional)")
-            with st.container(horizontal=True, gap="small"):
-                if prefs.confirm_decisions:
-                    if st.button("Approve", key="approve", type="primary", icon=":material/check:"):
-                        confirm("approve")
-                    if st.button("Reject", key="reject", icon=":material/close:"):
-                        confirm("reject")
-                else:
-                    st.button("Approve", key="approve", type="primary", icon=":material/check:",
-                              on_click=submit, args=("approve",))
-                    st.button("Reject", key="reject", icon=":material/close:", on_click=submit, args=("reject",))
+            with st.container(key="review-suggest", horizontal_alignment="right", gap="small"):
+                for suggestion in review_prompt.suggestions:
+                    icon = ":material/play_arrow:" if suggestion.decision == "approve" else None
+                    if suggestion.decision is None:  # a callback, so the context shows above the chips on this click
+                        st.button(suggestion.label, key=suggestion.key, width="content", on_click=toggle_context)
+                    elif st.button(suggestion.label, key=suggestion.key, width="content", icon=icon):
+                        choose(suggestion)
         else:
-            st.info("Only the person who started this run or an admin can approve or reject.", icon=":material/lock:")
+            st.caption("Only the person who started this run or an admin can answer this review.")
 
 
 # Reply: the conversation continues with the same model ---------------------------------------------------
-def send_reply(text: str) -> None:
+def send_reply(text: str, images: list[dict[str, str]] | None = None) -> None:
     try:
         with session.api() as client:
-            client.reply(run_id, text)
+            client.reply(run_id, text, images=images)
     except ApiError as exc:
         if exc.status == 409:
             st.warning("ATHENA is still working on this run. Reply when it has finished.", icon=":material/schedule:")
@@ -181,12 +238,50 @@ def send_reply(text: str) -> None:
     st.rerun()
 
 
-if status in ("completed", "rejected") and detail["created_by"] == session.user()["username"]:
-    reply_text = st.chat_input("Reply to ATHENA", key="reply", max_chars=4000)
-    if reply_text:
-        text = reply_text if isinstance(reply_text, str) else reply_text.text
-        if text.strip():
-            send_reply(text.strip())
+owner = detail["created_by"] == session.user()["username"]
+pending_replies: dict[str, str] = st.session_state.get(PENDING_REPLIES, {})
+if run_id in pending_replies and status in ("completed", "rejected", "failed"):
+    queued = pending_replies[run_id]
+    st.session_state[PENDING_REPLIES] = {k: v for k, v in pending_replies.items() if k != run_id}
+    if status == "failed":
+        st.warning("The run failed before ATHENA could read your message.", icon=":material/error:")
+    else:
+        send_reply(queued)
+
+paused_for_owner = bool(escalation and review_prompt and owner and session.can_decide(detail))
+if owner and (status in ("completed", "rejected") or paused_for_owner):
+    placeholder = review_prompt.chat_placeholder if paused_for_owner and review_prompt else "Reply to ATHENA"
+    image_input = detail.get("image_input") or {}
+    # Typing during a review rejects the step and sends the text once the run stops, so that path takes text only.
+    can_attach = bool(image_input.get("vision")) and not paused_for_owner
+    max_bytes = int(image_input.get("max_bytes") or 5 * 1024 * 1024)
+    if can_attach:
+        reply_value = st.chat_input(placeholder, key="reply", max_chars=4000, accept_file="multiple",
+                                    file_type=attachments.FILE_TYPES,
+                                    max_upload_size=attachments.upload_size_mb(max_bytes))
+        st.caption(attachments.PROVIDER_NOTICE)
+    else:
+        reply_value = st.chat_input(placeholder, key="reply", max_chars=4000)
+        if not paused_for_owner:
+            st.caption(attachments.NO_VISION_NOTICE)
+    reply_text, reply_files = attachments.read_chat_value(reply_value)
+    if reply_value is not None:
+        text = reply_text.strip()
+        if text and paused_for_owner:
+            # Typing instead of tapping a suggestion means "not this": stop the proposed step with the message
+            # as the reason, then hand the same message to ATHENA once the run has stopped.
+            if submit("reject", text):
+                st.session_state[PENDING_REPLIES] = {**pending_replies, run_id: text}
+                session.flash("Got it. ATHENA stops this step and picks up your message.", ":material/forum:")
+                st.rerun()
+        elif not paused_for_owner:
+            submission = attachments.build_submission(
+                reply_text, reply_files, vision=can_attach,
+                max_images=int(image_input.get("max_per_message") or 4), max_bytes=max_bytes)
+            if submission.error:
+                st.warning(submission.error, icon=":material/image_not_supported:")
+            elif submission.ready:
+                send_reply(submission.text, submission.images or None)
 
 
 # Live updates while the agents work ---------------------------------------------------------------------
@@ -200,5 +295,7 @@ def watch() -> None:
         st.rerun()
 
 
-if status in fmt.ACTIVE and prefs.refresh_seconds:
+if status in fmt.ACTIVE and run_id in st.session_state.get(PENDING_REPLIES, {}):
+    st.fragment(watch, run_every=2)()  # a typed message waits for the run to stop, even with auto-refresh off
+elif status in fmt.ACTIVE and prefs.refresh_seconds:
     st.fragment(watch, run_every=prefs.refresh_seconds)()

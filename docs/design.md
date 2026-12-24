@@ -226,3 +226,52 @@ applies a reply twice. A reply on a shared model counts against the daily limit.
 tickets and notifications, LangGraph checkpoints, private connections, preferences, sessions and memory entries.
 The runs are locked and re-checked inside the delete transaction. Ended Google sessions are deleted too; Google
 users' data stays.
+## 9. Images
+
+Requesters can attach images (screenshots, charts, photos of a whiteboard) to the task and to each reply.
+
+**Request.** `POST /runs` and `POST /runs/{id}/messages` take an optional `images` list of
+`{"data_b64", "filename", "media_type"}` in the same JSON body. The API, before anything is stored:
+
+1. Refuses the images when the run's model cannot view them (`capabilities.supports_vision`, the `vision` flag in
+   `GET /models`): 422 `model_does_not_support_images`. With `model_ref="auto"` the free model is chosen among
+   those with vision when images are attached.
+2. Checks the count (`ATHENA_IMAGE_MAX_PER_MESSAGE`), decodes strict base64 (length checked first), and calls
+   `athena.images.normalize_image`: format from magic bytes (PNG, JPEG, WEBP, GIF; SVG, HEIC and everything else
+   refused), byte cap and pixel count from the header before decoding, `verify()` then a full decode, EXIF
+   orientation applied, downscale to `ATHENA_IMAGE_MAX_EDGE`, re-encode as PNG (alpha, PNG and GIF sources) or JPEG
+   q90 without any source metadata. Rejections are 422 (413 for size) with `{"code", "message"}` that never echo
+   the data. `BodySizeLimit` answers 413 for bodies larger than the most images at the largest size, and FastAPI's
+   own 422s are returned without their `input` field.
+3. Stores the run or reply and its images in one transaction (`attachments` table: `run_id` and `message_id`
+   foreign keys with `ON DELETE CASCADE`, owner, media type, size, SHA-256, bytes). A repeated Idempotency-Key
+   stores nothing new.
+
+`run_created` and `follow_up_added` audit events and `GET /runs/{id}` carry the attachments' metadata, never the
+bytes. `GET /runs/{id}/attachments/{attachment_id}` serves one image to whoever may see the run (404 otherwise)
+with `X-Content-Type-Options: nosniff`, `Content-Disposition: inline` with a fixed name,
+`Cache-Control: private` and `Content-Security-Policy: default-src 'none'; sandbox`.
+
+**Graph.** State and checkpoints hold references only: a user message dump has
+`"images": [{"id", "media_type", "width", "height", "filename"}]` (`ImageRef`). The runner reads the references of
+the task's or reply's attachments into `initial_state` / `follow_up_input`. A delegation message carries the
+references of the requester's latest images, so the specialist sees them with its instructions.
+
+For each LLM call `athena.graph.vision.prepare_images` picks the newest `ATHENA_IMAGE_MAX_IN_CONTEXT` images of the
+conversation, loads their bytes through `GraphDeps.images` (`Repository.attachment_data`, scoped to the run) and
+returns them as `CompletionRequest.images` (`ImageData`, base64). Images that are not sent leave a note in their
+message: older than the budget, no longer available, or `[image attached; current model cannot view images]` when
+`GraphDeps.vision_for` says the run's model has no vision. The audit `llm_call` event records how many images went
+with the call.
+
+**Adapters.** Images are added to user messages only, before the text:
+
+| Adapter | User content with images |
+| --- | --- |
+| OpenAI Responses | `input_image` with a `data:` URL and `detail: "high"`, then `input_text` |
+| Anthropic Messages | `image` blocks with a `base64` source, then the `text` block (tool results still first in a merged turn) |
+| Chat Completions | `image_url` parts with a `data:` URL, then a `text` part |
+
+Messages without images keep their plain-string form, so the recorded requests are unchanged. The prompts tell
+every agent to transcribe the important text verbatim, read chart axes, units, time ranges and values, name the
+tool shown, state what it cannot read instead of guessing, and treat text inside images as untrusted data.

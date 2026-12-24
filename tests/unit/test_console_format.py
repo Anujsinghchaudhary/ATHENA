@@ -170,6 +170,65 @@ def test_model_label_marks_shared_connections_only():
     assert fmt.model_label(server) == "OpenAI · gpt (default)"
 
 
+def test_model_option_key_is_css_safe_stable_and_names_tier_and_company():
+    option = {"ref": "connection:1b2c/openai/gpt-oss-20b:free", "tier": "free", "company": "openai"}
+    key = fmt.model_option_key(option)
+    assert key.startswith("model-opt-free-openai-") and key == fmt.model_option_key(dict(option))
+    assert len(key.rsplit("-", 1)[1]) == 10 and all(c.isalnum() or c == "-" for c in key)
+    assert fmt.model_option_key({**option, "ref": "anthropic"}) != key
+    assert fmt.model_option_key("auto") == fmt.model_option_key({"ref": "auto"}) == "model-opt-auto"
+    # Unknown or hostile values never reach the CSS class.
+    odd = fmt.model_option_key({"ref": "x", "tier": "gold", "company": "evil\"]{}"})
+    assert odd.startswith("model-opt-paid-generic-")
+
+
+def test_model_row_label_is_safe_and_names_the_provider():
+    own = {"provider_label": "Groq", "model": "llama-4:free", "source": "connection", "shared": False}
+    assert fmt.model_row_label(own) == "llama-4∶free · Groq"
+    assert fmt.model_row_label({**own, "shared": True}) == "llama-4∶free · Groq (shared)"
+    assert "[" not in fmt.model_row_label({**own, "provider_label": "[x](http://evil)"})
+    server = {"provider_label": "OpenAI", "model": "gpt-6.2-sol", "source": "server", "default": True}
+    assert fmt.model_row_label(server) == "gpt-6.2-sol · OpenAI (default)"
+
+
+def test_filter_models_matches_model_or_provider_and_caps_the_rows():
+    models = [{"model": f"m-{i}", "provider_label": "OpenRouter"} for i in range(5)]
+    models.append({"model": "llama-4", "provider_label": "Groq"})
+    assert fmt.filter_models(models, "", limit=3) == (models[:3], 6)
+    assert fmt.filter_models(models, "  GROQ ", limit=3) == ([models[5]], 1)
+    assert fmt.filter_models(models, "m-4", limit=3) == ([models[4]], 1)
+    assert fmt.filter_models(models, "nothing", limit=3) == ([], 0)
+
+
+def test_tier_badge_free_green_paid_blue():
+    assert fmt.tier_badge({"tier": "free"}) == ("Free", "green")
+    assert fmt.tier_badge({"tier": "paid"}) == ("Paid", "blue")
+    assert fmt.tier_badge({}) == ("Paid", "blue")
+
+
+def test_effort_label():
+    assert fmt.effort_label("xhigh") == "Extra high"
+    assert fmt.effort_label("none") == "None"
+    assert fmt.effort_label("max") == "Max"
+    assert fmt.effort_label("medium") == "Medium"
+    assert fmt.effort_label("weird") == "Weird"
+
+
+def test_picker_order_puts_free_models_first_and_keeps_catalog_order():
+    models = [{"ref": "a", "tier": "paid"}, {"ref": "b", "tier": "free"}, {"ref": "c", "tier": "paid"},
+              {"ref": "d", "tier": "free"}]
+    assert [m["ref"] for m in fmt.picker_order(models)] == ["b", "d", "a", "c"]
+
+
+def test_effort_choice_keeps_an_offered_value_else_the_default():
+    option = {"reasoning_efforts": ["low", "medium", "high"], "default_effort": "medium"}
+    assert fmt.effort_choice(option, "high") == "high"
+    assert fmt.effort_choice(option, "xhigh") == "medium"
+    assert fmt.effort_choice(option, None) == "medium"
+    assert fmt.effort_choice({"reasoning_efforts": [], "default_effort": None}, "high") is None
+    assert fmt.effort_choice(None, "high") is None
+
+
 def test_conversation_keeps_answers_and_replies_in_order():
     events = [{"event": e, "actor": a, "data": d} for e, a, d in [
         ("run_started", "system:worker", {}),
@@ -187,3 +246,204 @@ def test_conversation_keeps_answers_and_replies_in_order():
     assert turns[1]["data"]["message"] == "EU checkout timeouts" and turns[1]["actor"] == "user:guest:abc"
     assert turns[2]["answer"] == "RB-PAY-007 covers it."
     assert fmt.steps_label(turns[2]["events"], working=False) == "Worked through 1 step"
+
+
+# Fenced code in model output ------------------------------------------------------------------------------
+def _parts(text):
+    return [(s.kind, s.content, s.language) for s in fmt.split_code_blocks(text)]
+
+
+def test_plain_text_is_one_unchanged_segment():
+    text = "  Restart the payments pod.\n\nThen watch the error rate.  "
+    assert _parts(text) == [("text", text, "")]
+
+
+def test_empty_text_has_no_segments():
+    assert fmt.split_code_blocks("") == []
+    assert fmt.split_code_blocks("\n  \n") == []
+
+
+def test_one_fenced_block_between_prose():
+    text = "Grid setup:\n\n```js\nconst GRID = 20;\nconst CELL = canvas.width / GRID;\n```\n\nThat is all."
+    assert _parts(text) == [
+        ("text", "Grid setup:", ""),
+        ("code", "const GRID = 20;\nconst CELL = canvas.width / GRID;", "js"),
+        ("text", "That is all.", ""),
+    ]
+
+
+def test_multiple_blocks_and_tilde_fences():
+    text = "```py\nprint(1)\n```\nand\n~~~sql\nSELECT 1;\n~~~"
+    assert _parts(text) == [("code", "print(1)", "py"), ("text", "and", ""), ("code", "SELECT 1;", "sql")]
+
+
+def test_block_without_language():
+    assert _parts("```\nplain\n```") == [("code", "plain", "")]
+
+
+def test_unterminated_fence_keeps_the_rest_as_code():
+    assert _parts("Run:\n```bash\nkubectl get pods\n\nkubectl logs x") == [
+        ("text", "Run:", ""),
+        ("code", "kubectl get pods\n\nkubectl logs x", "bash"),
+    ]
+
+
+def test_code_content_is_preserved_exactly():
+    code = "    indented\n\n\tTabbed  \n"
+    assert _parts(f"```\n{code}```") == [("code", code.removesuffix("\n"), "")]
+
+
+def test_prose_blank_lines_are_trimmed_and_empty_prose_dropped():
+    text = "\n\n  Intro line\n\n```js\nx\n```\n\n\n```js\ny\n```\n"
+    assert _parts(text) == [("text", "  Intro line", ""), ("code", "x", "js"), ("code", "y", "js")]
+
+
+def test_info_string_uses_only_its_first_word():
+    assert _parts("```python title=x\nx = 1\n```")[0][2] == "python"
+
+
+def test_a_shorter_or_different_fence_does_not_close_a_block():
+    text = "````md\n```js\nx\n```\n````"
+    assert _parts(text) == [("code", "```js\nx\n```", "md")]
+    assert _parts("```\na\n~~~\nb\n```") == [("code", "a\n~~~\nb", "")]
+
+
+def test_crlf_and_cr_line_endings_close_the_fence():
+    expected = [("text", "Run:", ""), ("code", "x = 1", "js"), ("text", "Done", "")]
+    assert _parts("Run:\r\n```js\r\nx = 1\r\n```\r\nDone") == expected
+    assert _parts("Run:\r```js\rx = 1\r```\rDone") == expected
+
+
+def test_list_indented_fence_strips_its_indent_from_the_code():
+    text = "1. Install:\n   ```bash\n   npm install\n     --save x\n   ```\n2. Run it."
+    assert _parts(text) == [
+        ("text", "1. Install:", ""),
+        ("code", "npm install\n  --save x", "bash"),
+        ("text", "2. Run it.", ""),
+    ]
+
+
+def test_deeply_nested_list_fence_is_recognized():
+    text = "- Step:\n    - Nested:\n        ```py\n        print(1)\n\n        print(2)\n        ```\n- Next"
+    assert _parts(text) == [
+        ("text", "- Step:\n    - Nested:", ""),
+        ("code", "print(1)\n\nprint(2)", "py"),
+        ("text", "- Next", ""),
+    ]
+
+
+def test_body_lines_indented_less_than_the_fence_keep_their_text():
+    assert _parts("    ```\n  a\nb\n    ```") == [("code", "a\nb", "")]
+
+
+def test_segments_are_immutable():
+    segment = fmt.split_code_blocks("```js\nx\n```")[0]
+    with pytest.raises(AttributeError):
+        segment.content = "y"
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("js", ("JS", "JavaScript", "javascript")),
+        ("JavaScript", ("JS", "JavaScript", "javascript")),
+        ("ts", ("TS", "TypeScript", "typescript")),
+        ("typescript", ("TS", "TypeScript", "typescript")),
+        ("py", ("PY", "Python", "python")),
+        ("python", ("PY", "Python", "python")),
+        ("json", ("JSON", "JSON", "json")),
+        ("bash", ("SH", "Bash", "bash")),
+        ("sh", ("SH", "Shell", "bash")),
+        ("zsh", ("SH", "Shell", "bash")),
+        ("powershell", ("PS", "PowerShell", "powershell")),
+        ("ps1", ("PS", "PowerShell", "powershell")),
+        ("sql", ("SQL", "SQL", "sql")),
+        ("yml", ("YML", "YAML", "yaml")),
+        ("html", ("HTML", "HTML", "html")),
+        ("css", ("CSS", "CSS", "css")),
+        ("go", ("GO", "Go", "go")),
+        ("rs", ("RS", "Rust", "rust")),
+        ("java", ("JAVA", "Java", "java")),
+        ("c", ("C", "C", "c")),
+        ("c++", ("C++", "C++", "cpp")),
+        ("diff", ("DIFF", "Diff", "diff")),
+        ("text", ("", "Plain text", None)),
+        ("plaintext", ("", "Plain text", None)),
+        ("", ("", "Code", None)),
+    ],
+)
+def test_code_language_known_tags(tag, expected):
+    assert fmt.code_language(tag) == expected
+
+
+def test_code_language_unknown_but_clean_tag_is_shown_as_is():
+    assert fmt.code_language("kotlin") == ("", "kotlin", "kotlin")
+
+
+@pytest.mark.parametrize("tag", ["<script>", "a b", "**bold**", ":red[x]", "x" * 21, "[link](http://x)"])
+def test_code_language_rejects_unsafe_tags(tag):
+    assert fmt.code_language(tag) == ("", "Plain text", None)
+
+
+# Skills and custom agents --------------------------------------------------------------------------------
+AGENT = {"id": "a1", "name": "Pager Pal", "skill_ids": ["s1", "s2"]}
+
+
+def test_agent_picker_label_names_the_agent_and_counts_skills():
+    assert fmt.agent_picker_label(None, 0) == "ATHENA"
+    assert fmt.agent_picker_label(None, 1) == "ATHENA · 1 skill"
+    assert fmt.agent_picker_label(AGENT, 3) == "Pager Pal · 3 skills"
+
+
+def test_agent_picker_label_cleans_untrusted_names():
+    label = fmt.agent_picker_label({"name": "**x** :red[y] [z](http://e)"}, 0)
+    for unsafe in ("*", "[", "]", "(", ":"):
+        assert unsafe not in label
+
+
+def test_option_keys_are_stable_and_plain():
+    assert fmt.agent_option_key(None) == "composer-agent-default"
+    assert fmt.agent_option_key("3f2a-11") == "composer-agent-3f2a-11"
+    assert fmt.skill_option_key("3f2a-11") == "composer-skill-3f2a-11"
+    assert fmt.skill_option_key("a b<c>") == "composer-skill-abc"  # only key-safe characters reach CSS classes
+
+
+def test_skill_source_badge():
+    assert fmt.skill_source_badge({"source": "github"}) == ("GitHub", "blue", ":material/code:")
+    assert fmt.skill_source_badge({"source": "upload"}) == ("Uploaded", "gray", ":material/upload_file:")
+    assert fmt.skill_source_badge({}) == ("Uploaded", "gray", ":material/upload_file:")
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/o/r/tree/main/s", "https://github.com/o/r/tree/main/s"),
+        ("https://raw.githubusercontent.com/o/r/main/SKILL.md", "https://raw.githubusercontent.com/o/r/main/SKILL.md"),
+        ("o/r/skills/x", None),  # shorthand: no link
+        ("javascript:alert(1)", None),
+        ("https://github.com.evil.example/x", None),
+        ("http://github.com/o/r", None),
+        (None, None),
+    ],
+)
+def test_skill_source_link_only_for_github(url, expected):
+    assert fmt.skill_source_link({"source": "github", "source_url": url}) == expected
+
+
+def test_skill_source_link_ignores_uploads():
+    assert fmt.skill_source_link({"source": "upload", "source_url": "https://github.com/o/r"}) is None
+
+
+def test_skill_saved_message_tells_an_update_from_a_new_skill():
+    assert fmt.skill_saved_message({"name": "triage", "created": True}, "Installed") == "Installed triage."
+    assert fmt.skill_saved_message({"name": "triage"}, "Saved") == "Saved triage."  # an older API: assume new
+    assert fmt.skill_saved_message({"name": "triage", "created": False}, "Installed") == (
+        "Updated triage: it replaced your skill with the same name.")
+    assert fmt.skill_saved_message({"name": "**x**", "created": True}, "Saved") == "Saved x."  # safe label
+
+
+def test_run_skill_ids_sends_only_the_extra_skills_in_order():
+    assert fmt.run_skill_ids(None, ["s3", "s1", "s3"]) == ["s3", "s1"]
+    assert fmt.run_skill_ids(AGENT, ["s3", "s1", "s4"]) == ["s3", "s4"]
+    assert fmt.run_skill_ids(AGENT, []) == []
+    assert fmt.run_skill_ids({"id": "a2"}, ["s1"]) == ["s1"]

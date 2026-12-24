@@ -8,6 +8,7 @@ import httpx2
 import pytest
 
 from athena.samples import SAMPLE_TASK
+from athena.ui import format as fmt
 from tests.support import stack
 from tests.support.console import open_console
 from tests.support.fake_provider import API_KEY, MODELS, FakeProvider
@@ -67,6 +68,43 @@ def test_a_run_on_a_connected_provider_completes(api, provider, db):
                         (connection["id"],)).fetchone()["api_key_encrypted"]
     assert API_KEY not in stored and stored.startswith("gAAAA")  # Fernet token, not the key
     assert api.client.delete(f"/connections/{connection['id']}").status_code == 204
+
+
+def test_models_carry_tier_company_efforts_and_an_auto_choice(api, provider):
+    connection = _add(api, provider.base_url).json()
+    listing = api.client.get("/models").json()
+    by_ref = {m["ref"]: m for m in listing["models"]}
+    server = by_ref["openai"]
+    assert (server["tier"], server["company"], server["default_effort"]) == ("free", "openai", "medium")
+    assert server["reasoning_efforts"] == ["none", "low", "medium", "high", "xhigh"]
+    assert by_ref["anthropic"]["company"] == "anthropic" and "max" in by_ref["anthropic"]["reasoning_efforts"]
+    own = by_ref[f"connection:{connection['id']}/fake-llm-1"]
+    assert (own["tier"], own["company"], own["reasoning_efforts"], own["default_effort"]) == (
+        "paid", "generic", [], None)
+    auto = listing["auto"]["ref"]
+    assert auto in by_ref and by_ref[auto]["tier"] == "free"  # never the caller's own (paid) key
+
+    # Auto runs on that free model; an effort the model lacks is refused before anything is stored.
+    run = api.client.post("/runs", json={"task": SAMPLE_TASK, "model_ref": "auto"})
+    assert run.status_code == 201, run.text
+    assert run.json()["shared_model"] is True and run.json()["model"] == by_ref[auto]["model"]
+    refused = api.client.post("/runs", json={"task": SAMPLE_TASK, "reasoning_effort": "high",
+                                             "model_ref": f"connection:{connection['id']}/fake-llm-1"})
+    assert refused.status_code == 422 and "does not support a reasoning effort" in refused.json()["detail"]
+    not_offered = api.client.post("/runs", json={"task": SAMPLE_TASK, "model_ref": "openai",
+                                                 "reasoning_effort": "max"})
+    assert not_offered.status_code == 422 and "not max" in not_offered.json()["detail"]
+    unknown = api.client.post("/runs", json={"task": SAMPLE_TASK, "reasoning_effort": "extreme"})
+    assert unknown.status_code == 422
+
+    chosen = api.client.post("/runs", json={"task": SAMPLE_TASK, "model_ref": "openai", "reasoning_effort": "high"})
+    assert chosen.status_code == 201, chosen.text
+    assert chosen.json()["reasoning_effort"] == "high"
+    assert api.client.get(f"/runs/{chosen.json()['id']}").json()["reasoning_effort"] == "high"
+    assert run.json()["reasoning_effort"] is None
+    for run_id in (run.json()["id"], chosen.json()["id"]):
+        api.wait_for(run_id, {"awaiting_approval", "completed", "failed"})
+    api.client.delete(f"/connections/{connection['id']}")
 
 
 def test_connection_names_are_unique_ignoring_case(api, provider):
@@ -158,10 +196,15 @@ def test_console_adds_a_provider_with_verify_and_lists_its_models(reviewer_token
     connections = httpx2.get(f"{stack.api_url()}/connections", headers={"Authorization": f"Bearer {reviewer_token}"},
                              timeout=10).json()
     saved = next(c for c in connections if c["name"] == name)
-    # A fresh page shows the new models in the composer's dropdown.
+    # A fresh page shows the new models in the composer's model picker, as paid rows with no reasoning effort.
     home = open_console(reviewer_token, timeout=60)
-    dropdown = home.selectbox(key="composer_model")
-    assert f"connection:{saved['id']}/fake-llm-1" in dropdown.options or any(
-        "fake-llm-1" in o for o in dropdown.options)
+    option = next(m for m in httpx2.get(f"{stack.api_url()}/models", timeout=10,
+                                        headers={"Authorization": f"Bearer {reviewer_token}"}).json()["models"]
+                  if m["ref"] == f"connection:{saved['id']}/fake-llm-1")
+    row = home.button(key=fmt.model_option_key(option))
+    assert "fake-llm-1" in row.label and "Paid" in row.label
+    row.click().run()
+    effort = home.selectbox(key="composer_effort")
+    assert effort.disabled and effort.options == ["Not available"]
     httpx2.delete(f"{stack.api_url()}/connections/{saved['id']}", headers={"Authorization": f"Bearer {reviewer_token}"},
                   timeout=10)

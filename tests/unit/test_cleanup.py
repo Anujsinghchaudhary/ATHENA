@@ -28,3 +28,23 @@ def test_the_worker_schedules_the_purge_hourly():
     assert entry["task"] == PURGE_GUESTS
     assert entry["schedule"] == 3600.0
     assert PURGE_GUESTS in celery_app.tasks
+
+
+class _RecordingConn:
+    def __init__(self) -> None:
+        self.statements: list[tuple[str, tuple]] = []
+
+    def execute(self, sql: str, params: tuple = ()):
+        self.statements.append((" ".join(sql.split()), params))
+        return self
+
+    def fetchall(self) -> list:
+        return []
+
+
+def test_the_purge_deletes_the_guests_skills_and_custom_agents():
+    conn = _RecordingConn()
+    guests, run_ids = cleanup._delete_guests(conn, ["guest-a"])
+    assert (guests, run_ids) == (["guest-a"], [])
+    for table in ("skills", "custom_agents"):
+        assert (f"DELETE FROM {table} WHERE owner = ANY(%s)", (["guest-a"],)) in conn.statements

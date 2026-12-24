@@ -1,7 +1,8 @@
 /* ATHENA console design system. Colors come from the theme in .streamlit/config.toml through Streamlit's own
    widget styling plus currentColor-derived tokens (see section 1), so every rule reads correctly in both the
    light and the dark theme. No theme-specific selectors: Streamlit 1.69 sets no theme attribute or variables.
-   Sections: 1 foundations - 2 rhythm - 3 sidebar - 4 sign-in - 5 composer - 6 conversation - 7 run page. */
+   Sections: 1 foundations - 2 rhythm - 3 sidebar - 4 sign-in - 5 composer - 6 conversation - 7 run page -
+   8 skills & agents. */
 
 /* ============ 1. Foundations ==================================================================== */
 
@@ -364,6 +365,113 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
   box-shadow: var(--athena-shadow-sm);
 }
 
+/* Code blocks in model replies (keyed code-<reply>-<n> cards from chat.code_card): a deep ambient black card in
+   both themes, so these colors are fixed rather than currentColor tokens. A header row holds the language badge
+   and name; st.code's own copy button (which copies the whole block) is lifted out of the code area into the
+   header's right edge and stays visible. The code below is Prism-highlighted; the token colors follow the
+   reference palette: purple keywords, orange numbers, pink properties, grey comments. */
+.stChatMessage [class*="st-key-code-"] {
+  position: relative;
+  margin: 0.25rem 0;
+  background: #0b0b0f;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.875rem;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 10px 30px -12px rgba(0, 0, 0, 0.55);
+  color: #e4e4e7;
+  overflow: hidden;
+}
+.stChatMessage [class*="st-key-codebar-"] {
+  gap: 0.45rem;
+  min-height: 2.5rem;
+  padding: 0.5rem 3rem 0.15rem 1rem;
+}
+.stChatMessage [class*="st-key-codebar-"] [data-testid="stText"],
+.stChatMessage [class*="st-key-codebar-"] [data-testid="stText"] span {
+  color: #a1a1aa;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.stChatMessage [class*="st-key-codebadge-"] [data-testid="stText"],
+.stChatMessage [class*="st-key-codebadge-"] [data-testid="stText"] span {
+  color: #f59e0b;
+  font-family: "Source Code Pro", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+/* The copy toolbar positions against the card, not the code area, so it lines up with the header. */
+.stChatMessage [class*="st-key-code-"] > [data-testid="stElementContainer"],
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] { position: static; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] pre {
+  background: transparent;
+  border-radius: 0;
+  padding: 0.35rem 1.25rem 1rem 1rem;
+  color: #d4d4d8;
+  font-size: 0.875rem;
+  font-variant-ligatures: none;
+  line-height: 1.7;
+}
+/* Streamlit hides the toolbar until the code is hovered; here it is always shown, on the card's black. */
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] > div:last-child {
+  top: 0.2rem;
+  right: 0.5rem;
+  opacity: 1;
+  visibility: visible;
+}
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] > div:last-child > div {
+  visibility: visible;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] > div:last-child * { visibility: visible; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stBaseButton-elementToolbar"] {
+  color: #a1a1aa;
+  background: transparent;
+  border-radius: 0.5rem;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+.stChatMessage [class*="st-key-code-"] [data-testid="stBaseButton-elementToolbar"]:hover {
+  color: #fafafa;
+  background: rgba(255, 255, 255, 0.08);
+}
+.stChatMessage [class*="st-key-code-"] [data-testid="stBaseButton-elementToolbar"]:focus-visible {
+  color: #fafafa;
+  outline: 2px solid #a78bfa;
+  outline-offset: 1px;
+}
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.keyword,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.atrule,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.important { color: #c084fc; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.number,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.boolean,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.regex { color: #fb923c; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.property,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.property-access,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.attr-name,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.tag,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.deleted { color: #f472b6; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.comment,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.prolog,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.doctype,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.cdata { color: #7c8493; font-style: normal; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.string,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.char,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.attr-value,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.inserted { color: #86efac; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.function,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.class-name,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.builtin { color: #60a5fa; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.constant,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.variable,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.symbol { color: #d4d4d8; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.punctuation,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.operator,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.entity,
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] .token.url { color: #a1a1aa; background: none; }
+.stChatMessage [class*="st-key-code-"] [data-testid="stCode"] ::selection { background: rgba(167, 139, 250, 0.3); }
+
 /* ============ 7. Run page ======================================================================= */
 
 /* The header reads as a conversation title bar. */
@@ -398,16 +506,153 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
 .st-key-run-pulse [data-testid="stCaptionContainer"] { color: var(--athena-primary-text); }
 .st-key-run-pulse [data-testid="stCaptionContainer"] p { color: inherit; }
 
-/* The review request is unmistakable: an elevated amber card with an orange leading edge. */
-.st-key-review-bar {
-  border: 1px solid var(--athena-border) !important;
-  border-left: 3px solid var(--athena-amber-edge) !important;
-  border-radius: 1.25rem !important;
-  background: var(--athena-amber-tint);
-  box-shadow: var(--athena-shadow-md);
+/* A review is a question in the chat: suggested answers are right-aligned pill chips, stacked like replies. */
+.st-key-review-suggest {
+  align-items: flex-end;
+  margin: 0.25rem 0 0.75rem;
   animation: athena-fade-in-up 300ms ease-out both;
 }
+.st-key-review-suggest button {
+  border-radius: 999px;
+  border: 1px solid var(--athena-border);
+  background: transparent;
+  padding: 0.4rem 1.05rem;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+.st-key-review-suggest button:hover {
+  background: var(--athena-surface);
+  border-color: var(--athena-primary-ring);
+}
+/* The first chip (the go-ahead) is filled, like a highlighted suggestion; its play icon takes the primary color. */
+.st-key-review-suggest .st-key-approve button { background: var(--athena-surface-strong); border-color: transparent; }
+.st-key-review-suggest .st-key-approve [data-testid="stIconMaterial"] { color: var(--athena-primary); }
 
 /* Agent map panel on the run page. The map itself is an SVG image with its own styles (assets/mindmap.css). */
 .st-key-agent-map-panel { border-radius: 1.25rem; }
 .st-key-agent-map-panel [data-testid="stImage"] img { width: 100%; height: auto; }
+
+/* Live preview beside the chat (preview_panel.py). The page widens only while the panel is shown, so the chat
+   column keeps a comfortable reading width; on narrow screens Streamlit stacks the columns. The panel's column
+   sticks below the header while the conversation scrolls. Its frame and code share the code cards' black. */
+.stMainBlockContainer:has(.st-key-preview-panel) { max-width: 92rem; }
+[data-testid="stColumn"]:has(.st-key-preview-panel) {
+  position: sticky;
+  top: 3.75rem;
+  align-self: flex-start;
+}
+.st-key-preview-panel {
+  border: 1px solid var(--athena-border);
+  border-radius: 1.25rem;
+  background: var(--athena-surface);
+  box-shadow: var(--athena-shadow-sm);
+  padding: 0.75rem 0.9rem 0.9rem;
+  animation: athena-fade-in-up 300ms ease-out both;
+}
+.st-key-preview-bar { gap: 0.5rem; min-height: 2rem; }
+.st-key-preview-bar [data-testid="stMarkdownContainer"] p { margin: 0; font-size: 0.9375rem; }
+.st-key-preview-panel > [data-testid="stElementContainer"] [data-testid="stText"] {
+  color: color-mix(in srgb, currentColor 72%, transparent);
+  font-size: 0.8125rem;
+}
+.st-key-preview-frame [data-testid="stElementContainer"] { height: auto !important; flex: 0 0 auto !important; }
+.st-key-preview-frame iframe {
+  display: block;
+  width: 100%;
+  /* Fit the viewport under the header and above the reply bar, so the sticky panel is never cut off. */
+  height: clamp(16rem, calc(100vh - 27.5rem), 40rem) !important;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 0.875rem;
+  background: #0b0b0f;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 10px 30px -12px rgba(0, 0, 0, 0.55);
+}
+.st-key-preview-panel [data-testid="stCode"] pre {
+  max-height: 32rem;
+  border-radius: 0.875rem;
+  font-size: 0.8125rem;
+  font-variant-ligatures: none;
+  line-height: 1.6;
+}
+
+/* ============ Model picker (home composer) ========================================================== */
+/* A dark-list menu like a chat app's model picker. Each row is a tertiary button whose ::before is the company
+   logo (a CSS mask from athena.ui.logos, injected by app.py), painted green for free and blue for paid models;
+   the name sits left and the Free/Paid pill right. The selected row is the secondary (bordered) button. */
+:root {
+  --athena-free: #16a34a;
+  --athena-paid: #3b82f6;
+}
+@supports (background: color-mix(in srgb, red 10%, blue)) {
+  :root {
+    /* Nudged toward the text color so the marks stay visible on light and dark pages. */
+    --athena-free: color-mix(in srgb, #22c55e 80%, currentColor);
+    --athena-paid: color-mix(in srgb, #3b82f6 82%, currentColor);
+  }
+}
+[class*="st-key-model-opt-"] button,
+[class*="st-key-composer-model-"] button {
+  justify-content: flex-start;
+  gap: 0.6rem;
+  border-radius: 0.6rem;
+  transition: background-color 120ms ease;
+}
+[class*="st-key-model-opt-"] button { padding: 0.45rem 0.6rem; }
+[class*="st-key-model-opt-"] button:hover:not(:disabled) { background: var(--athena-surface-strong); }
+[class*="st-key-model-opt-"] button::before,
+[class*="st-key-composer-model-"] button::before {
+  content: "";
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+[class*="st-key-model-opt-"] button:disabled::before { opacity: 0.4; }
+/* Name left, pill right. */
+[class*="st-key-model-opt-"] button [data-testid="stMarkdownContainer"] { flex: 1; min-width: 0; }
+[class*="st-key-model-opt-"] button [data-testid="stMarkdownContainer"] p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  text-align: left;
+}
+@media (prefers-reduced-motion: reduce) {
+  [class*="st-key-model-opt-"] button { transition: none; }
+}
+
+/* ============ 8. Skills & Agents ================================================================ */
+
+/* The composer's Agent dropdown is a pill like the model picker and the effort select beside it. */
+.st-key-composer-agent-picker button {
+  border-radius: 999px;
+  gap: 0.4rem;
+}
+/* Its agent rows read as a menu: left-aligned, with a soft hover. */
+[class*="st-key-composer-agent-"]:not(.st-key-composer-agent-picker) button {
+  justify-content: flex-start;
+  border-radius: 0.6rem;
+}
+[class*="st-key-composer-agent-"]:not(.st-key-composer-agent-picker) button:hover:not(:disabled) {
+  background: var(--athena-surface-strong);
+}
+
+/* Installed skills and saved agents are light cards; the name row reads as a title. */
+[class*="st-key-skill-card-"],
+[class*="st-key-agent-card-"] {
+  border-radius: 0.875rem;
+  background: var(--athena-surface);
+  box-shadow: var(--athena-shadow-sm);
+  transition: border-color 150ms ease;
+}
+[class*="st-key-skill-card-"]:hover,
+[class*="st-key-agent-card-"]:hover { border-color: var(--athena-primary-ring); }
+[class*="st-key-skill-head-"] [data-testid="stText"],
+[class*="st-key-agent-head-"] [data-testid="stText"] { font-weight: 600; }
+@media (prefers-reduced-motion: reduce) {
+  [class*="st-key-skill-card-"],
+  [class*="st-key-agent-card-"] { transition: none; }
+}

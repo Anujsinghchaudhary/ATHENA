@@ -38,6 +38,12 @@ x-athena-env: &athena-env
   # Runs a day on shared models (server providers, shared connections). Runs on a visitor's own key are free.
   ATHENA_GUEST_DAILY_RUNS: ${ATHENA_GUEST_DAILY_RUNS:-5}
   ATHENA_USER_DAILY_RUNS: ${ATHENA_USER_DAILY_RUNS:-20}
+  # Attached images (athena.images): checked and normalized by the API, sent to the model by the worker.
+  ATHENA_IMAGE_MAX_BYTES: ${ATHENA_IMAGE_MAX_BYTES:-5242880}
+  ATHENA_IMAGE_MAX_PER_MESSAGE: ${ATHENA_IMAGE_MAX_PER_MESSAGE:-4}
+  ATHENA_IMAGE_MAX_PIXELS: ${ATHENA_IMAGE_MAX_PIXELS:-40000000}
+  ATHENA_IMAGE_MAX_EDGE: ${ATHENA_IMAGE_MAX_EDGE:-1568}
+  ATHENA_IMAGE_MAX_IN_CONTEXT: ${ATHENA_IMAGE_MAX_IN_CONTEXT:-8}
 
 x-athena-service: &athena-service
   build:

@@ -10,7 +10,12 @@ process made.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import copy
+import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -105,13 +110,59 @@ def _only_llm_hosts(request: Any) -> Any:
     return request if urlsplit(request.uri).hostname in LLM_HOSTS else None
 
 
+_DATA_URL = re.compile(r"^data:(image/[a-z0-9.+-]+);base64,(.*)$", re.DOTALL)
+
+
+def _digest(data_b64: str) -> str:
+    try:
+        raw = base64.b64decode(data_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raw = data_b64.encode("utf-8", "replace")
+    return f"sha256:{hashlib.sha256(raw).hexdigest()}"
+
+
+def scrub_images(value: Any) -> Any:
+    """A copy of a request body with every image's base64 data replaced by the SHA-256 of its bytes.
+
+    Covers OpenAI ``input_image`` and Chat Completions ``image_url`` data URLs and Anthropic base64 image sources,
+    so cassettes never store attached images (screenshots can hold private data) and stay small.
+    """
+    if isinstance(value, dict):
+        if value.get("type") == "base64" and isinstance(value.get("data"), str):
+            return {**value, "data": _digest(value["data"])}
+        return {key: scrub_images(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [scrub_images(item) for item in value]
+    if isinstance(value, str) and value.startswith("data:image/"):
+        found = _DATA_URL.match(value)
+        if found:
+            return f"data:{found.group(1)};{_digest(found.group(2))}"
+    return value
+
+
+def _before_record(request: Any) -> Any:
+    request = _only_llm_hosts(request)
+    if request is None:
+        return None
+    raw = read_body(request)
+    if not raw or b"base64" not in (raw if isinstance(raw, bytes) else raw.encode()):
+        return request
+    try:
+        body = json.loads(raw)
+    except (ValueError, TypeError):
+        return request
+    scrubbed = copy.deepcopy(request)
+    scrubbed.body = json.dumps(scrub_images(body)).encode()
+    return scrubbed
+
+
 def build_vcr(cassette_dir: Path) -> vcr.VCR:
     instance = vcr.VCR(
         cassette_library_dir=str(cassette_dir),
         serializer="yaml",
         match_on=["method", "scheme", "host", "port", "path", MATCHER_NAME],
         filter_headers=_FILTERED_HEADERS,
-        before_record_request=_only_llm_hosts,
+        before_record_request=_before_record,
         decode_compressed_response=True,
         # The provider SDKs use httpx2 only. Leaving every other HTTP library unpatched keeps the OTLP span
         # exporter (requests/urllib3, background thread) and the Chroma client (httpx) out of the cassette.

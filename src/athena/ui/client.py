@@ -33,9 +33,16 @@ def _detail(response: httpx2.Response) -> str:
     except ValueError:
         return response.text[:500]
     detail = body.get("detail", body) if isinstance(body, dict) else body
+    if isinstance(detail, dict) and isinstance(detail.get("message"), str):  # coded errors: {"code", "message"}
+        return detail["message"][:500]
     if isinstance(detail, list):  # FastAPI validation errors: keep the messages, drop the echoed input
         return "; ".join(str(item.get("msg", item)) for item in detail if isinstance(item, dict)) or "invalid request"
     return str(detail)[:500]
+
+
+def _upload_timeout(images: list[dict[str, str]] | None) -> dict[str, Any]:
+    """A longer timeout for requests that carry images; otherwise the client's default (no keyword)."""
+    return {"timeout": 60} if images else {}
 
 
 class AthenaApi:
@@ -52,15 +59,19 @@ class AthenaApi:
         self._client.close()
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
+        response = self._send(method, path, **kwargs)
+        if response.status_code == 204:
+            return None
+        return response.json()
+
+    def _send(self, method: str, path: str, **kwargs: Any) -> httpx2.Response:
         try:
             response = self._client.request(method, path, **kwargs)
         except httpx2.HTTPError as exc:
             raise ApiUnavailable(f"cannot reach the ATHENA API at {self.base_url} ({type(exc).__name__})") from exc
         if response.status_code >= 400:
             raise ApiError(response.status_code, _detail(response))
-        if response.status_code == 204:
-            return None
-        return response.json()
+        return response
 
     # Sessions ---------------------------------------------------------------------------------------------
     def start_guest(self) -> dict[str, Any]:
@@ -91,14 +102,58 @@ class AthenaApi:
         return self._request("GET", f"/runs/{run_id}")
 
     def create_run(
-        self, task: str, *, model_ref: str | None, max_steps: int | None, idempotency_key: str
+        self, task: str, *, model_ref: str | None, max_steps: int | None, idempotency_key: str,
+        reasoning_effort: str | None = None, agent_id: str | None = None, skill_ids: list[str] | None = None,
+        images: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"task": task}
+        if images:
+            body["images"] = list(images)
         if model_ref:
             body["model_ref"] = model_ref
+        if reasoning_effort:
+            body["reasoning_effort"] = reasoning_effort
         if max_steps:
             body["max_steps"] = max_steps
-        return self._request("POST", "/runs", json=body, headers={"Idempotency-Key": idempotency_key})
+        if agent_id:
+            body["agent_id"] = agent_id
+        if skill_ids:
+            body["skill_ids"] = list(skill_ids)
+        # Images make the request larger and the API decodes them: allow more time than the default.
+        return self._request("POST", "/runs", json=body, headers={"Idempotency-Key": idempotency_key},
+                             **_upload_timeout(images))
+
+    def attachment(self, run_id: str, attachment_id: str) -> bytes:
+        """An attached image's bytes (PNG or JPEG, normalized by the API)."""
+        return self._send("GET", f"/runs/{run_id}/attachments/{attachment_id}", timeout=30).content
+
+    # Skills and custom agents -----------------------------------------------------------------------------
+    def skills(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/skills")
+
+    def skill(self, skill_id: str) -> dict[str, Any]:
+        return self._request("GET", f"/skills/{skill_id}")
+
+    def upload_skill(self, content: str) -> dict[str, Any]:
+        return self._request("POST", "/skills", json={"content": content})
+
+    def install_skill(self, url: str) -> dict[str, Any]:
+        return self._request("POST", "/skills/github", json={"url": url}, timeout=40)
+
+    def delete_skill(self, skill_id: str) -> None:
+        self._request("DELETE", f"/skills/{skill_id}")
+
+    def agents(self) -> list[dict[str, Any]]:
+        return self._request("GET", "/agents")
+
+    def save_agent(self, fields: dict[str, Any], agent_id: str | None = None) -> dict[str, Any]:
+        """Create the agent, or update it when ``agent_id`` is given."""
+        if agent_id:
+            return self._request("PUT", f"/agents/{agent_id}", json=fields)
+        return self._request("POST", "/agents", json=fields)
+
+    def delete_agent(self, agent_id: str) -> None:
+        self._request("DELETE", f"/agents/{agent_id}")
 
     # Models and provider connections ----------------------------------------------------------------------
     def models(self) -> dict[str, Any]:
@@ -128,8 +183,11 @@ class AthenaApi:
     def delete_connection(self, connection_id: str) -> None:
         self._request("DELETE", f"/connections/{connection_id}")
 
-    def reply(self, run_id: str, message: str) -> dict[str, Any]:
-        return self._request("POST", f"/runs/{run_id}/messages", json={"message": message})
+    def reply(self, run_id: str, message: str, images: list[dict[str, str]] | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {"message": message}
+        if images:
+            body["images"] = list(images)
+        return self._request("POST", f"/runs/{run_id}/messages", json=body, **_upload_timeout(images))
 
     def decide(self, run_id: str, escalation_id: str, decision: str, comment: str) -> dict[str, Any]:
         return self._request(

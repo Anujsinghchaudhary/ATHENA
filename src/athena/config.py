@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ProviderName = Literal["openai", "anthropic"]
 LLMMode = Literal["live", "replay", "record"]
+IMAGE_MAX_BYTES_CEILING = 20_971_520  # the largest ATHENA_IMAGE_MAX_BYTES; bounds request validation in athena.api
 
 
 class Settings(BaseSettings):
@@ -61,6 +62,17 @@ class Settings(BaseSettings):
     max_invalid_streak: int = Field(default=2, ge=1, le=10)
     max_task_chars: int = 4000
 
+    # Images attached to a task or a reply (athena.images). The bytes stay in PostgreSQL; graph state holds references.
+    image_max_bytes: int = Field(default=5_242_880, ge=1024, le=IMAGE_MAX_BYTES_CEILING,
+                                 description="Largest accepted image file, before normalization.")
+    image_max_per_message: int = Field(default=4, ge=1, le=16)
+    image_max_pixels: int = Field(default=40_000_000, ge=10_000, le=100_000_000,
+                                  description="Width x height read from the header; larger images are never decoded.")
+    image_max_edge: int = Field(default=1568, ge=64, le=8192,
+                                description="Images are downscaled so their long edge is at most this many pixels.")
+    image_max_in_context: int = Field(default=8, ge=0, le=32,
+                                      description="Newest images sent to the model per call; older ones are omitted.")
+
     # Celery
     task_soft_time_limit_s: int = 900
     task_time_limit_s: int = 960
@@ -92,6 +104,8 @@ class Settings(BaseSettings):
     )
     secrets_key_file: Path = Path("/var/lib/athena-secrets/fernet.key")
     connection_timeout_s: float = 15.0
+    # Installing a skill from GitHub (athena.skills.fetch_github_skill).
+    skill_fetch_timeout_s: float = 15.0
 
     # Fault injection for the crash-resume test. Unset in normal operation.
     fault_hold_after_tool: str | None = Field(

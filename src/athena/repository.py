@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from athena.images import NormalizedImage
 from athena.tracing import current_trace_id
 
 TERMINAL_STATUSES = frozenset({"completed", "rejected", "failed"})
@@ -44,6 +46,49 @@ class ReplyConflict(Exception):
     """The run is still working or waiting for a review, so it cannot take a reply yet."""
 
 
+# Everything about an attachment except its bytes.
+_ATTACHMENT_META = ("id, run_id, message_id, media_type, filename, width, height, byte_size, sha256, position, "
+                    "created_at")
+NewAttachment = tuple[NormalizedImage, str]  # (normalized image, sanitized file name)
+
+
+def attachment_view(row: dict[str, Any]) -> dict[str, Any]:
+    """The public metadata of an attachment (JSON-ready, no bytes)."""
+    return {
+        "id": str(row["id"]),
+        "reply_id": row["message_id"],
+        "media_type": row["media_type"],
+        "filename": row["filename"],
+        "width": row["width"],
+        "height": row["height"],
+        "byte_size": row["byte_size"],
+        "sha256": row["sha256"],
+    }
+
+
+def image_ref(row: dict[str, Any]) -> dict[str, Any]:
+    """What graph state keeps of an attachment: a reference the worker resolves per LLM call."""
+    return {"id": str(row["id"]), "media_type": row["media_type"], "width": row["width"], "height": row["height"],
+            "filename": row["filename"]}
+
+
+def _insert_attachments(conn: Any, run_id: str, message_id: int | None, owner: str,
+                        attachments: Sequence[NewAttachment]) -> list[dict[str, Any]]:
+    rows = []
+    for position, (image, filename) in enumerate(attachments):
+        rows.append(conn.execute(
+            f"""
+            INSERT INTO attachments (id, run_id, message_id, owner, media_type, filename, width, height, byte_size,
+                                     sha256, data, position)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING {_ATTACHMENT_META}
+            """,
+            (str(uuid.uuid4()), run_id, message_id, owner, image.media_type, filename, image.width, image.height,
+             image.byte_size, image.sha256, image.data, position),
+        ).fetchone())
+    return rows
+
+
 class Repository:
     def __init__(self, pool: ConnectionPool) -> None:
         self.pool = pool
@@ -61,11 +106,15 @@ class Repository:
         connection_id: str | None = None,
         shared_model: bool = False,
         daily_limit: int | None = None,
+        reasoning_effort: str | None = None,
+        agent_profile: dict[str, Any] | None = None,
+        attachments: Sequence[NewAttachment] = (),
     ) -> tuple[dict[str, Any], bool]:
         """Insert a run. Returns (run, created). A repeated Idempotency-Key returns the original run.
 
         With ``shared_model`` and a ``daily_limit``, the user's runs on shared models today are counted under a
         per-user transaction lock, so concurrent requests cannot both pass the limit. Raises ``QuotaExceeded``.
+        ``attachments`` are stored in the same transaction as the run, so a run never exists without its images.
         """
         run_id = str(uuid.uuid4())
         with self.pool.connection() as conn, conn.transaction():
@@ -90,25 +139,28 @@ class Repository:
             row = conn.execute(
                 """
                 INSERT INTO runs (id, task, provider, model, status, created_by, idempotency_key, max_steps,
-                                  connection_id, shared_model)
-                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s)
+                                  connection_id, shared_model, reasoning_effort, agent_profile)
+                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING *
                 """,
                 (run_id, task, provider, model, created_by, idempotency_key, max_steps, connection_id,
-                 shared_model),
+                 shared_model, reasoning_effort, Jsonb(agent_profile) if agent_profile is not None else None),
             ).fetchone()
             if row is not None:
+                _insert_attachments(conn, run_id, None, created_by, attachments)
                 return row, True
             existing = conn.execute("SELECT * FROM runs WHERE idempotency_key = %s", (idempotency_key,)).fetchone()
             assert existing is not None
             return existing, False
 
-    def add_reply(self, *, run_id: str, created_by: str, message: str, daily_limit: int | None) -> dict[str, Any]:
+    def add_reply(self, *, run_id: str, created_by: str, message: str, daily_limit: int | None,
+                  attachments: Sequence[NewAttachment] = ()) -> dict[str, Any]:
         """Record the requester's reply to a finished run and queue the run again, in one transaction.
 
         A reply on a shared model counts against the daily limit like a new run. Raises ``ReplyConflict`` while the
-        run is not finished (so two replies cannot race) and ``QuotaExceeded``.
+        run is not finished (so two replies cannot race) and ``QuotaExceeded``. ``attachments`` are stored with the
+        reply in the same transaction.
         """
         with self.pool.connection() as conn, conn.transaction():
             run = conn.execute("SELECT * FROM runs WHERE id = %s FOR UPDATE", (run_id,)).fetchone()
@@ -126,11 +178,52 @@ class Repository:
                 "INSERT INTO run_messages (run_id, created_by, message) VALUES (%s, %s, %s) RETURNING *",
                 (run_id, created_by, message),
             ).fetchone()
+            stored = _insert_attachments(conn, run_id, reply["id"], created_by, attachments)
             conn.execute("UPDATE runs SET status = 'queued', error = NULL, updated_at = now() WHERE id = %s",
                          (run_id,))
-            self._audit(conn, run_id, f"user:{created_by}", "follow_up_added",
-                        {"reply_id": reply["id"], "message": message})
+            data: dict[str, Any] = {"reply_id": reply["id"], "message": message}
+            if stored:
+                data["attachments"] = [attachment_view(row) for row in stored]
+            self._audit(conn, run_id, f"user:{created_by}", "follow_up_added", data)
             return reply
+
+    # Attachments ----------------------------------------------------------------------------------------
+    def list_attachments(self, run_id: str) -> list[dict[str, Any]]:
+        """Metadata (no bytes) of the run's attachments: the task's first, then each reply's, in order."""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                f"SELECT {_ATTACHMENT_META} FROM attachments WHERE run_id = %s "
+                "ORDER BY message_id NULLS FIRST, position",
+                (run_id,),
+            ).fetchall()
+
+    def message_attachments(self, run_id: str, message_id: int | None) -> list[dict[str, Any]]:
+        """Metadata of the images attached to the task (``message_id`` None) or to one reply."""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                f"SELECT {_ATTACHMENT_META} FROM attachments WHERE run_id = %s "
+                "AND message_id IS NOT DISTINCT FROM %s ORDER BY position",
+                (run_id, message_id),
+            ).fetchall()
+
+    def get_attachment(self, run_id: str, attachment_id: str) -> dict[str, Any] | None:
+        """One attachment with its bytes, only when it belongs to ``run_id`` (the caller checks the run)."""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                f"SELECT {_ATTACHMENT_META}, data FROM attachments WHERE run_id = %s AND id = %s",
+                (run_id, attachment_id),
+            ).fetchone()
+
+    def attachment_data(self, run_id: str, attachment_ids: Sequence[str]) -> dict[str, tuple[str, bytes]]:
+        """{id: (media type, bytes)} for the run's attachments among ``attachment_ids`` (the worker's loader)."""
+        if not attachment_ids:
+            return {}
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT id::text AS id, media_type, data FROM attachments WHERE run_id = %s AND id = ANY(%s::uuid[])",
+                (run_id, list(attachment_ids)),
+            ).fetchall()
+        return {row["id"]: (row["media_type"], bytes(row["data"])) for row in rows}
 
     def pending_reply(self, run_id: str) -> dict[str, Any] | None:
         with self.pool.connection() as conn:

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -314,6 +315,136 @@ def steps_label(events: list[dict[str, Any]], working: bool) -> str:
         parts.append(f"{tools} tool call{'s' if tools != 1 else ''}")
     return ("Working · " if working else "Worked through ") + " · ".join(parts)
 
+
+def last_report(events: list[dict[str, Any]]) -> str | None:
+    """The last plain reply (no tool call) from a specialist in a turn: its report to the supervisor."""
+    for event in reversed(events):
+        data = event.get("data") or {}
+        if event.get("event") == "llm_call" and not data.get("tool_calls") and data.get("text"):
+            return data["text"]
+    return None
+
+# Code blocks in model output ----------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Segment:
+    """A piece of model text: prose (``kind`` "text") or a fenced code block (``kind`` "code")."""
+
+    kind: str
+    content: str
+    language: str = ""
+    # False for a code block whose closing fence has not arrived (the reply was cut off or is still being written).
+    closed: bool = field(default=True, compare=False)
+
+
+# An opening fence: 3+ backticks or tildes, then an optional info string (CommonMark). Any indent is accepted so
+# fences nested in list items are recognized; the fence's indent is removed from its body lines.
+_FENCE_OPEN = re.compile(r"^(?P<indent>[ \t]*)(?P<fence>`{3,}|~{3,})[ \t]*(?P<info>.*)$")
+_FENCE_CLOSE = re.compile(r"^[ \t]*(?P<fence>`{3,}|~{3,})[ \t]*$")
+_BLANK_EDGES = re.compile(r"^(?:[ \t]*\n)+|(?:\n[ \t]*)+$")
+_LINE_BREAK = re.compile(r"\r\n?")
+
+
+def _closes(line: str, fence: str) -> bool:
+    """A closing fence uses the opening fence's character, at least as many times, and nothing else."""
+    closing = _FENCE_CLOSE.match(line)
+    return bool(closing) and closing["fence"][0] == fence[0] and len(closing["fence"]) >= len(fence)
+
+
+def _dedent(line: str, indent: int) -> str:
+    """``line`` without up to ``indent`` leading spaces or tabs (the opening fence's indent)."""
+    return line[:indent].lstrip(" \t") + line[indent:]
+
+
+def split_code_blocks(text: str) -> list[Segment]:
+    """Split ``` / ~~~ fenced code blocks out of model text. Prose loses only its blank edge lines; code keeps its
+    content exactly (without the newline before the closing fence and the fence's own indent). An unclosed fence
+    runs to the end. CRLF and CR line endings are treated as LF."""
+    if not (text or "").strip():
+        return []
+    lines = _LINE_BREAK.sub("\n", text).split("\n")
+    if not any(_FENCE_OPEN.match(line) for line in lines):
+        return [Segment("text", text)]
+    segments: list[Segment] = []
+    prose: list[str] = []
+
+    def flush_prose() -> None:
+        chunk = _BLANK_EDGES.sub("", "\n".join(prose))
+        if chunk.strip():
+            segments.append(Segment("text", chunk))
+        prose.clear()
+
+    index = 0
+    while index < len(lines):
+        opening = _FENCE_OPEN.match(lines[index])
+        if not opening or (opening["fence"][0] == "`" and "`" in opening["info"]):
+            prose.append(lines[index])
+            index += 1
+            continue
+        flush_prose()
+        fence, info, indent = opening["fence"], opening["info"].strip(), len(opening["indent"])
+        body: list[str] = []
+        index += 1
+        while index < len(lines) and not _closes(lines[index], fence):
+            body.append(_dedent(lines[index], indent))
+            index += 1
+        closed = index < len(lines)
+        index += 1  # the closing fence (or the end of the text)
+        code = "\n".join(body)
+        if code.strip():
+            segments.append(Segment("code", code, info.split()[0] if info else "", closed=closed))
+    flush_prose()
+    return segments
+
+
+# tag -> (badge, label, st.code language). Badges and labels are fixed strings, never model input.
+_JS = ("JS", "JavaScript", "javascript")
+_TS = ("TS", "TypeScript", "typescript")
+_PY = ("PY", "Python", "python")
+_SHELL = ("SH", "Shell", "bash")
+_PS = ("PS", "PowerShell", "powershell")
+_YAML = ("YML", "YAML", "yaml")
+_PLAIN = ("", "Plain text", None)
+CODE_LANGUAGES: dict[str, tuple[str, str, str | None]] = {
+    "js": _JS, "javascript": _JS, "mjs": _JS, "cjs": _JS, "node": _JS,
+    "jsx": ("JSX", "JSX", "jsx"),
+    "ts": _TS, "typescript": _TS,
+    "tsx": ("TSX", "TSX", "tsx"),
+    "py": _PY, "python": _PY, "python3": _PY,
+    "json": ("JSON", "JSON", "json"),
+    "bash": ("SH", "Bash", "bash"), "sh": _SHELL, "shell": _SHELL, "zsh": _SHELL, "console": _SHELL,
+    "powershell": _PS, "ps1": _PS, "pwsh": _PS,
+    "sql": ("SQL", "SQL", "sql"),
+    "yaml": _YAML, "yml": _YAML,
+    "toml": ("TOML", "TOML", "toml"),
+    "html": ("HTML", "HTML", "html"),
+    "xml": ("XML", "XML", "xml"),
+    "css": ("CSS", "CSS", "css"),
+    "go": ("GO", "Go", "go"), "golang": ("GO", "Go", "go"),
+    "rust": ("RS", "Rust", "rust"), "rs": ("RS", "Rust", "rust"),
+    "java": ("JAVA", "Java", "java"),
+    "c": ("C", "C", "c"),
+    "cpp": ("C++", "C++", "cpp"), "c++": ("C++", "C++", "cpp"),
+    "cs": ("C#", "C#", "csharp"), "csharp": ("C#", "C#", "csharp"), "c#": ("C#", "C#", "csharp"),
+    "diff": ("DIFF", "Diff", "diff"),
+    "dockerfile": ("DOCKER", "Dockerfile", "docker"),
+    "md": ("MD", "Markdown", "markdown"), "markdown": ("MD", "Markdown", "markdown"),
+    "text": _PLAIN, "txt": _PLAIN, "plaintext": _PLAIN, "plain": _PLAIN,
+    "": ("", "Code", None),
+}
+_LANGUAGE_TAG = re.compile(r"[A-Za-z0-9+#._-]{1,20}")
+
+
+def code_language(tag: str) -> tuple[str, str, str | None]:
+    """(badge, label, st.code language) for a fence's language tag. An unknown tag is shown as-is only when it is
+    a short run of plain characters; anything else is plain text."""
+    known = CODE_LANGUAGES.get((tag or "").lower())
+    if known:
+        return known
+    if not _LANGUAGE_TAG.fullmatch(tag):
+        return _PLAIN
+    return ("", tag, tag.lower())
+
 # Providers and models ----------------------------------------------------------------------------------
 def provider_label(key: str) -> str:
     from athena.connections.catalog import BY_KEY
@@ -333,6 +464,73 @@ def model_label(option: dict[str, Any]) -> str:
     return f"{source} · {model}{suffix}"
 
 
+def _safe_model_id(option: dict[str, Any]) -> str:
+    # ':' starts Streamlit icon/color directives in labels; ids were already limited to safe characters.
+    return str(option.get("model", "")).replace(":", "∶")
+
+
+def model_option_key(option_or_ref: dict[str, Any] | str) -> str:
+    """Widget key for a picker row: ``model-opt-<tier>-<company>-<hash>``. Streamlit turns it into the CSS class
+    ``st-key-...`` that the logo stylesheet (athena.ui.logos) matches, so only known words reach it."""
+    from athena.providers.capabilities import COMPANIES
+
+    option = {"ref": option_or_ref} if isinstance(option_or_ref, str) else option_or_ref
+    ref = str(option.get("ref", ""))
+    if ref == "auto":
+        return "model-opt-auto"
+    tier = option.get("tier") if option.get("tier") in ("free", "paid") else "paid"
+    company = option.get("company") if option.get("company") in COMPANIES else "generic"
+    return f"model-opt-{tier}-{company}-{hashlib.sha1(ref.encode()).hexdigest()[:10]}"
+
+
+def model_row_label(option: dict[str, Any]) -> str:
+    """'llama-4 · Groq' for a picker row: the model first, then where it runs."""
+    source = safe_label(str(option.get("provider_label", "")), 30)
+    suffix = " (default)" if option.get("default") else ""
+    if option.get("source") == "connection" and option.get("shared"):
+        suffix += " (shared)"
+    return f"{_safe_model_id(option)} · {source}{suffix}"
+
+
+def filter_models(models: list[dict[str, Any]], query: str, *, limit: int) -> tuple[list[dict[str, Any]], int]:
+    """(rows to show, matches): models whose id or provider holds the query, at most ``limit`` rows, since a
+    connection may list hundreds of models and each row is a widget."""
+    needle = query.strip().lower()
+    matches = [m for m in models
+               if not needle or needle in f"{m.get('model', '')} {m.get('provider_label', '')}".lower()]
+    return matches[:limit], len(matches)
+
+
+def tier_badge(option: dict[str, Any]) -> tuple[str, str]:
+    """(text, color): free models are green, paid (your own API key) blue."""
+    return ("Free", "green") if option.get("tier") == "free" else ("Paid", "blue")
+
+
+EFFORT_LABELS = {"none": "None", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High",
+                 "xhigh": "Extra high", "max": "Max"}
+
+
+def effort_label(effort: str) -> str:
+    return EFFORT_LABELS.get(effort, str(effort).capitalize())
+
+
+def picker_order(models: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Free models first, then paid, each in catalog order."""
+    return sorted(models, key=lambda m: m.get("tier") != "free")
+
+
+def effort_choice(option: dict[str, Any] | None, current: str | None) -> str | None:
+    """The effort to show for a model: the current one if the model offers it, else its default. None when the
+    model has no reasoning effort setting."""
+    efforts = list((option or {}).get("reasoning_efforts") or [])
+    if not efforts:
+        return None
+    if current in efforts:
+        return current
+    default = (option or {}).get("default_effort")
+    return default if default in efforts else efforts[len(efforts) // 2]
+
+
 def status_dot(status: str) -> tuple[str, str, str]:
     """(label, icon, color) for a connection status."""
     if status == "connected":
@@ -340,3 +538,60 @@ def status_dot(status: str) -> tuple[str, str, str]:
     if status == "failed":
         return "Not connected", ":material/error:", "red"
     return "Not verified", ":material/radio_button_unchecked:", "gray"
+
+
+# Skills and custom agents ------------------------------------------------------------------------------
+DEFAULT_AGENT = "ATHENA"
+_KEY_UNSAFE = re.compile(r"[^A-Za-z0-9-]")
+_SKILL_LINK_PREFIXES = ("https://github.com/", "https://raw.githubusercontent.com/")
+
+
+def agent_picker_label(agent: dict[str, Any] | None, skill_count: int) -> str:
+    """The composer's Agent dropdown: 'ATHENA' or the agent's cleaned name, then ' · N skills' when there are any."""
+    name = safe_label(str(agent.get("name", "")), 24) if agent else DEFAULT_AGENT
+    if skill_count <= 0:
+        return name
+    return f"{name} · {skill_count} skill{'s' if skill_count != 1 else ''}"
+
+
+def agent_option_key(agent_id: str | None) -> str:
+    """Widget key for an agent row in the composer's Agent dropdown (and its CSS class)."""
+    return f"composer-agent-{_KEY_UNSAFE.sub('', agent_id)}" if agent_id else "composer-agent-default"
+
+
+def skill_option_key(skill_id: str) -> str:
+    """Widget key for a skill checkbox in the composer's Agent dropdown."""
+    return f"composer-skill-{_KEY_UNSAFE.sub('', skill_id)}"
+
+
+def skill_source_badge(skill: dict[str, Any]) -> tuple[str, str, str]:
+    """(text, color, icon) for where a skill came from."""
+    if skill.get("source") == "github":
+        return "GitHub", "blue", ":material/code:"
+    return "Uploaded", "gray", ":material/upload_file:"
+
+
+def skill_source_link(skill: dict[str, Any]) -> str | None:
+    """The GitHub address a skill was installed from, only when it is an https GitHub URL (safe for a link)."""
+    url = skill.get("source_url")
+    if skill.get("source") != "github" or not isinstance(url, str):
+        return None
+    return url if url.startswith(_SKILL_LINK_PREFIXES) else None
+
+
+def skill_saved_message(skill: dict[str, Any], verb: str) -> str:
+    """The flash after an install or upload. Skills are keyed by name, so a same-name skill is replaced: say so."""
+    name = safe_label(str(skill.get("name", "")), 64)
+    if skill.get("created", True):
+        return f"{verb} {name}."
+    return f"Updated {name}: it replaced your skill with the same name."
+
+
+def run_skill_ids(agent: dict[str, Any] | None, chosen: list[str]) -> list[str]:
+    """The extra skills to send with a run: the chosen ones the agent does not already include, order kept."""
+    own = set((agent or {}).get("skill_ids") or [])
+    extra: list[str] = []
+    for skill_id in chosen:
+        if skill_id not in own and skill_id not in extra:
+            extra.append(skill_id)
+    return extra

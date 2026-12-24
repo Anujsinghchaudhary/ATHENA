@@ -9,18 +9,19 @@ their work, and when they need a decision you reply by approving or rejecting.
 
 | Area | Contents |
 | --- | --- |
-| Sidebar | New run, search, runs waiting for review, run history grouped by day (Today, Yesterday, Previous 7 days, Previous 30 days, Older), and an account menu at the bottom. Admins also get a Mine / Everyone switch under New run (default Mine). The account menu holds Settings and Your API keys; guests also find Sign in with Google (when configured) and a collapsed Use an access token form, everyone else Sign out |
-| Run page reply | When a run you started has finished, a Reply to ATHENA box at the bottom continues the conversation; your reply shows as your message and the agents answer below it |
-| Home (new run) | A greeting, the composer, a model dropdown (built-in models and every model of your verified API connections), a step-budget popover, an Add API button, a Replay or Live badge for the selected model, the free runs left today (guests and Google users), a "waiting for your review" shortcut for your own paused runs, and a suggestion that starts the recorded task. Guests see a banner that their runs last as long as the tab, with Sign in with Google when it is configured |
-| Run | A header (status, Details popover with provider, model, progress and tool ledger, Refresh, and an Agent map button that shows or hides the [agent map](#agent-map)), then the conversation and, when the run is paused, a review bar with Approve / Reject |
+| Sidebar | New run, a Skills & Agents entry under it, search, runs waiting for review, run history grouped by day (Today, Yesterday, Previous 7 days, Previous 30 days, Older), and an account menu at the bottom. Admins also get a Mine / Everyone switch under New run (default Mine). The account menu holds Settings and Your API keys; guests also find Sign in with Google (when configured) and a collapsed Use an access token form, everyone else Sign out |
+| Run page reply | When a run you started has finished, a Reply to ATHENA box at the bottom continues the conversation; your reply shows as your message and the agents answer below it. On a model with vision the box also attaches images (see [Images](#images)) |
+| Home (new run) | A greeting, the composer, a model picker (built-in models and every model of your verified API connections; each row has the company logo, green for free and blue for paid, a Free or Paid pill, and an Auto row at the top that uses the most efficient free model, and only quota-free ones once today's free runs are used; with more than 8 models a search box filters the rows, at most 50 shown; the built-in default is marked "(default)"), a reasoning effort dropdown (the chosen model's efforts, or a disabled Not available), an Agent dropdown right beside it (ATHENA (default) or one of your saved custom agents, a checkbox for every installed skill with the agent's own skills ticked and greyed out, and Install skills / Build an agent shortcuts to the Skills & Agents page), a step-budget popover, an Add API button, a Replay or Live badge for the selected model, the free runs left today (guests and Google users), a "waiting for your review" shortcut for your own paused runs, and a suggestion that starts the recorded task. Guests see a banner that their runs last as long as the tab, with Sign in with Google when it is configured |
+| Run | A header (status, Details popover with provider, model, the custom agent and skills when the run has them, progress and tool ledger, Refresh, and an Agent map button that shows or hides the [agent map](#agent-map)), then the conversation and, when the run is paused, a review bar with Approve / Reject. When the agents' replies hold code, a [live preview](#live-preview) panel opens beside the conversation |
 | Settings | A dialog from the account menu with four tabs: API connections, Preferences, Account, System |
+| Skills & Agents | A page from the sidebar (`/skills`) with two tabs, saved in ATHENA's memory for your account (a guest's for the tab's session). Skills: Install from GitHub (a repository, folder, file, raw.githubusercontent.com link or `owner/repo/path`), Upload a skill (`SKILL.md` or a `.zip` of the skill folder; a skill with the name of one you have replaces it, and the confirmation says Updated), and a card per installed skill with its source badge, a Source link for GitHub skills, View (the instructions as code) and Remove. Agents: the Build an agent from scratch form (name, what it is for, role and goal, rules one per line, answer style, skills) with a live preview of what ATHENA will be told and Save to memory, then a card per saved agent with Use in a new run, Edit and Delete. Skill and agent text is shown as plain text or code, never as Markdown |
 
 ## How a run reads as a conversation
 
 | Turn | Shows |
 | --- | --- |
-| Your message | The task, right-aligned in a bubble, with who started it and when |
-| ATHENA (owl avatar) | A collapsed "Worked through N steps · M tool calls" panel with every step, the specialist's report, and, when a review is needed, the reason and one card per proposed action listing every argument |
+| Your message | The task, right-aligned in a bubble, with who started it and when, and thumbnails of the images attached to it |
+| ATHENA (helmeted Athena avatar) | A collapsed "Worked through N steps · M tool calls" panel with every step, the specialist's report, and, when a review is needed, the reason and one card per proposed action listing every argument |
 | Reviewer (gavel avatar) | Approved or Rejected, the reviewer's name and comment |
 | ATHENA, final | The final answer, or why the run stopped or failed |
 
@@ -89,13 +90,59 @@ script, `foreignObject` or SMIL animation. The console shows it with `st.image`,
 SVG. Page CSS does not reach an SVG shown as an image, so the glow styles in `assets/mindmap.css` are embedded in
 the SVG, in light or dark colors to match the theme.
 
+## Live preview
+
+When the agents' replies on a run page contain fenced code, a **Live preview** panel opens beside the chat (the
+page widens and the conversation takes the left 3/5; on a narrow screen the panel stacks under it). The panel
+stays in view while the conversation scrolls, and it follows the run: each time new events arrive the page
+reruns and the panel shows the latest artifact. With several artifacts a dropdown lists them ("HTML · reply 2");
+the newest is selected whenever one arrives, otherwise your choice stays. Runs without code keep the
+single-column chat, and the reply bar stays at the bottom either way.
+
+| Code in a reply | Preview tab | Code tab |
+| --- | --- | --- |
+| `html` (or an untagged block starting with `<!doctype html>` or `<html>`) | The page, running. The reply's `css` and `js` blocks are merged in (CSS at the end of the head, JavaScript at the end of the body) | The page as it runs, and Download .html |
+| `svg` | The image, centered in a minimal page | Same |
+| `css` or `js` without HTML | Both in one minimal page | Same |
+| Any other language (Python, shell, ...) | "Live preview is not available for this language. Running generated code requires a sandbox." It never runs | The code |
+
+Only the model's replies count (specialist reports, earlier answers, the final answer), never your task or your
+messages. A block whose closing fence has not arrived is skipped, and pages over 200,000 characters are not run
+(they can still be downloaded). **Reload** runs the page again from the start. A downloaded page opened in your
+browser runs outside the sandbox, so open it only if you trust it.
+
+The page runs in a sandbox: an `<iframe sandbox="allow-scripts">` inside Streamlit's component frame, under a
+policy that blocks every network request. Scripts, inline styles and `data:` images work; external scripts,
+stylesheets, fonts, images, `fetch`, WebSockets, form posts, popups, navigation of the console and navigation of
+the frame to another site do not. Generated pages must therefore be self-contained, which is what the supervisor
+is told to produce (see [threat-model.md](threat-model.md#llm10-improper-output-handling-2025-llm05)).
+
+## Images
+
+The composer on the home page and the Reply to ATHENA box accept images when the chosen model can view them (the
+`vision` flag of `GET /models`, or `image_input.vision` of the run for a reply): the paperclip of `st.chat_input`
+(`accept_file="multiple"`) takes PNG, JPG, JPEG, WEBP and GIF files, up to `ATHENA_IMAGE_MAX_PER_MESSAGE` at
+`ATHENA_IMAGE_MAX_BYTES` each. A caption under the composer says that images go to the model's provider. On a
+model without vision the paperclip is not offered and the caption says the model cannot view images; while a run
+waits for your review, typing in the box rejects the step, so that path takes text only.
+
+What is sent (`athena.ui.attachments.build_submission`, unit-tested): text only; images only, with the text
+"Please analyse the attached image(s)."; or both. Too many files, an empty file or one over the size limit shows
+a warning and sends nothing. The API checks everything again.
+
+On the run page each message with images shows thumbnails (220 px wide) under its text; Streamlit's fullscreen
+button on a thumbnail shows the image at full size. The bytes come from
+`GET /runs/{id}/attachments/{attachment_id}` and are cached per user (the username is part of the cache key).
+File names are sanitized (`athena.images.safe_filename`) and rendered with `st.text`, never as Markdown or HTML.
+
 ## Principles
 
 1. **Show exactly what will run.** Each proposed action appears with every argument above the Approve button.
 2. **Status is never color alone.** Each status has a label and an icon.
 3. **Untrusted text is plain text.** Tasks, model output, tool arguments and results use `st.text`, `st.code` or
    `st.json`. Sidebar titles must be button labels, which render a Markdown subset, so they pass through
-   `format.safe_label`, which keeps only letters, digits and plain punctuation.
+   `format.safe_label`, which keeps only letters, digits and plain punctuation. The one exception is the
+   [live preview](#live-preview), which runs model-written pages only inside its sandbox.
 4. **Settings follow the user.** Preferences are stored per user by the API.
 
 ## Settings
@@ -113,7 +160,7 @@ the SVG, in light or dark colors to match the theme.
 
 Only the Preferences tab has a Save button, so it is clear what Save applies to. The dialog opens on Preferences
 from the account menu's Settings, and on API connections from the account menu's Your API keys and from Add API
-on the home screen. Closing the dialog refreshes the page, so a new connection's models are in the dropdown at once.
+on the home screen. Closing the dialog refreshes the page, so a new connection's models are in the model picker at once.
 
 ## API connections
 
@@ -204,6 +251,7 @@ Browsers without `color-mix` get the plain rgba fallbacks, which read on both pa
 | API connections tab | `src/athena/ui/connections_ui.py` |
 | Agent map: who works now, ETA, SVG (no Streamlit) | `src/athena/ui/mindmap.py`, styles in `src/athena/ui/assets/mindmap.css` |
 | Agent map panel and its 2-second refresh | `src/athena/ui/mindmap_ui.py` |
+| Live preview: artifacts and the sandbox document (no Streamlit), and the panel | `src/athena/ui/preview.py`, `src/athena/ui/preview_panel.py` |
 | Labels, history groups, conversation turns, time formatting (no Streamlit) | `src/athena/ui/format.py` |
 | Session (guest, Google or token session, preferences, notifications), API client | `src/athena/ui/session.py`, `src/athena/ui/client.py` |
 | API used only by the console | `POST /auth/guest`, `POST /auth/google`, `DELETE /auth/session`, `GET /config`, `PUT /me/preferences`, `GET /me` (with preferences and quota), `GET /models`, `GET /providers`, the `/connections` endpoints, `max_steps` and `model_ref` on `POST /runs` |

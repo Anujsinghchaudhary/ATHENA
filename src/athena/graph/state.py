@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, TypedDict
 
-from athena.models import Message
+from athena.models import ImageRef, Message
 
 RunStatus = Literal["running", "completed", "rejected"]
 
@@ -36,11 +36,22 @@ class AthenaState(TypedDict):
     owner: str | None
     # Id of the requester's latest follow-up message applied to this conversation (athena.runner).
     followup_id: str | None
+    # The run's reasoning effort; None uses the server setting. Missing in runs checkpointed before it existed.
+    reasoning_effort: str | None
+    # Snapshot of the custom agent and skills the requester chose (athena.agents.build_profile); None when none.
+    # Missing in runs checkpointed before it existed.
+    agent_profile: dict[str, Any] | None
 
 
 def initial_state(
-    *, run_id: str, task: str, provider: str, max_steps: int, owner: str | None = None
+    *, run_id: str, task: str, provider: str, max_steps: int, owner: str | None = None,
+    reasoning_effort: str | None = None, agent_profile: dict[str, Any] | None = None,
+    images: list[dict[str, Any]] | None = None,
 ) -> AthenaState:
+    """``images``: references (athena.repository.image_ref) to the images attached to the task, never their bytes."""
+    task_message: dict[str, Any] = {"role": "user", "content": task}
+    if images:
+        task_message["images"] = list(images)
     return AthenaState(
         run_id=run_id,
         task=task,
@@ -49,7 +60,7 @@ def initial_state(
         step_budget=max_steps,
         step_count=0,
         active_agent="supervisor",
-        supervisor_messages=[{"role": "user", "content": task}],
+        supervisor_messages=[task_message],
         agent_messages=[],
         delegation_call_id=None,
         pending_tool_calls=[],
@@ -62,6 +73,8 @@ def initial_state(
         final_answer=None,
         owner=owner,
         followup_id=None,
+        reasoning_effort=reasoning_effort,
+        agent_profile=agent_profile,
     )
 
 
@@ -73,12 +86,14 @@ FINISH_DELIVERED = "Your answer was shown to the requester. Their reply follows.
 STEP_STOPPED = "This step did not finish: the run stopped. The requester's reply follows."
 
 
-def follow_up_input(values: dict[str, Any], *, followup_id: str, message: str) -> dict[str, Any]:
+def follow_up_input(values: dict[str, Any], *, followup_id: str, message: str,
+                    images: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Graph input that continues a finished run with the requester's reply.
 
     The supervisor sees its whole conversation, then the reply as a new user turn. Every tool call still without
     a result (the ``finish`` call, or a delegation a rejection stopped) gets one first, because both provider APIs
-    require a result for every call. The step budget restarts from the steps already used.
+    require a result for every call. The step budget restarts from the steps already used. ``images`` are
+    references to the images attached to the reply.
     """
     messages = list(values.get("supervisor_messages") or [])
     answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
@@ -91,7 +106,8 @@ def follow_up_input(values: dict[str, Any], *, followup_id: str, message: str) -
             content = FINISH_DELIVERED if call.get("name") == "finish" else STEP_STOPPED
             messages.append(_dump(Message(role="tool", content=content, tool_call_id=call.get("id"),
                                           tool_name=call.get("name"))))
-    messages.append(_dump(Message(role="user", content=message)))
+    messages.append(_dump(Message(role="user", content=message,
+                                  images=[ImageRef.model_validate(ref) for ref in images] if images else None)))
     step_count = int(values.get("step_count") or 0)
     return {
         "supervisor_messages": messages,

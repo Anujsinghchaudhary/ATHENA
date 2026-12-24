@@ -12,6 +12,8 @@ import uuid
 from dataclasses import dataclass
 
 SERVER_PROVIDERS = ("openai", "anthropic")
+# Accepted by POST /runs only: the API resolves it to a concrete ref, so ``parse`` (and stored runs) never see it.
+AUTO = "auto"
 _PREFIX = "connection:"
 
 

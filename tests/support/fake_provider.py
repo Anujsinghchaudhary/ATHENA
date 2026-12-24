@@ -16,6 +16,9 @@ from tests.support.scenario import AGENT_TAGS, STEPS, Step
 
 API_KEY = "fake-provider-key-0123456789"
 MODELS = ["fake-llm-1", "fake-llm-2"]
+# Answered like MODELS but not listed by /v1/models; supports_vision says yes for it (llava), so runs on it send
+# images. Tests that need it save it in the connection's model list themselves.
+VISION_MODEL = "fake-llava-1"
 REPLY_PREFIX = "Reply received: "
 
 
@@ -79,7 +82,7 @@ class FakeProvider:
                 if not self._authorized():
                     self._send(401, {"error": {"message": "invalid key"}})
                     return
-                if self.path != "/v1/chat/completions" or body.get("model") not in MODELS:
+                if self.path != "/v1/chat/completions" or body.get("model") not in (*MODELS, VISION_MODEL):
                     self._send(404, {"error": {"message": "unknown model or path"}})
                     return
                 self._send(200, completion(body))
@@ -87,12 +90,19 @@ class FakeProvider:
         return Handler
 
 
+def text_of(content: Any) -> str:
+    """A message's text: a string, or the text parts of a content list (messages with images)."""
+    if isinstance(content, str):
+        return content
+    return "".join(part.get("text", "") for part in content or [] if part.get("type") == "text")
+
+
 def completion(body: dict[str, Any]) -> dict[str, Any]:
     messages = body["messages"]
     agent = AGENT_TAGS[messages[0]["content"].strip().splitlines()[0]]
     done = sum(len(m.get("tool_calls") or []) for m in messages if m["role"] == "assistant")
     if agent == "supervisor" and done and messages[-1]["role"] == "user":  # a reply to the finished run
-        step = Step("supervisor", calls=[("finish", {"answer": f"{REPLY_PREFIX}{messages[-1]['content']}"})])
+        step = Step("supervisor", calls=[("finish", {"answer": f"{REPLY_PREFIX}{text_of(messages[-1]['content'])}"})])
     else:
         step = STEPS[(agent, done)]
     message: dict[str, Any] = {"role": "assistant", "content": step.text or None}

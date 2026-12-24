@@ -46,3 +46,9 @@ def test_reduced_transparency_restores_the_opaque_theme_surface():
 def test_glass_pill_has_a_specular_highlight_and_focus_state():
     assert '[data-testid="stChatInput"] > div::before' in CODE
     assert '[data-testid="stChatInput"] > div:focus-within' in CODE
+
+
+def test_skills_and_agents_styles_target_the_console_keys():
+    assert "border-radius: 999px" in block(".st-key-composer-agent-picker button")
+    for selector in ('[class*="st-key-skill-card-"]', '[class*="st-key-agent-card-"]'):
+        assert selector in CODE

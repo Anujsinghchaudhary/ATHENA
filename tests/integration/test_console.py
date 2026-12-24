@@ -10,6 +10,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from athena.samples import SAMPLE_TASK
+from athena.ui import format as fmt
 from tests.support import stack
 from tests.support.console import (
     GUEST_BANNER,
@@ -20,6 +21,12 @@ from tests.support.console import (
     session_token,
 )
 from tests.support.console import sign_in as sign_in_with
+
+
+def asks_for_review(at: AppTest) -> bool:
+    """The run page asks the review as a chat question with suggestion chips (no review card)."""
+    asked = any(t.value.startswith("Should I go ahead and ") for t in at.text)
+    return asked and {"approve", "reject", "review-context"} <= {b.key for b in at.button}
 
 GOOGLE_AUTH = {"client_id": "123.apps.googleusercontent.com", "client_secret": "test-secret",
                "cookie_secret": "c" * 48, "redirect_uri": "http://localhost:8501/oauth2callback",
@@ -42,6 +49,16 @@ def open_settings(at: AppTest) -> AppTest:
     at.button(key="open-settings").click().run()
     assert any(b.key == "save-preferences" for b in at.button)
     return at
+
+
+def model_options(token: str) -> dict:
+    return stack.Api(token).client.get("/models").json()
+
+
+def pick_model(at: AppTest, token: str, ref: str) -> AppTest:
+    """Click a row of the composer's model picker."""
+    option = next(m for m in model_options(token)["models"] if m["ref"] == ref)
+    return at.button(key=fmt.model_option_key(option)).click().run()
 
 
 @pytest.fixture()
@@ -80,7 +97,7 @@ def test_guest_starts_and_approves_their_own_run(running_stack):
     detail = guest.wait_for(run_id, {"awaiting_approval"})
     assert detail["created_by"].startswith("guest:")
     at.button(key="refresh").click().run()
-    assert any("Review required" in m for m in markdown(at))
+    assert asks_for_review(at)
     at.button(key="approve").click().run()  # opens the confirmation dialog (default preference)
     at.button(key="confirm-decision").click().run()
     assert not at.exception, at.exception
@@ -102,7 +119,7 @@ def test_google_button_is_hidden_until_oauth_is_configured(running_stack):
 def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
     name, token = fresh_reviewer
     at = console(token)
-    at.selectbox(key="composer_model").set_value("anthropic")
+    pick_model(at, token, "anthropic")
     at.slider(key="composer_steps").set_value(10)
     at.chat_input(key="composer").set_value(SAMPLE_TASK).run()
     assert not at.exception, at.exception
@@ -122,9 +139,39 @@ def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
     assert (detail["provider"], detail["max_steps"], detail["created_by"]) == ("anthropic", 10, name)
     assert detail["task"] == SAMPLE_TASK
     at.button(key="refresh").click().run()
-    assert any("Review required" in m for m in markdown(at))
+    assert asks_for_review(at)
     assert any(b.key == f"review-{run_id}" for b in at.sidebar.button)  # listed under "Needs review"
     assert api.decide(run_id, detail["pending_escalation"]["id"], "reject", "test cleanup").status_code == 202
+
+
+def test_auto_picks_a_free_model_and_effort_follows_the_model(fresh_reviewer):
+    _, token = fresh_reviewer
+    catalog = model_options(token)
+    auto = next(m for m in catalog["models"] if m["ref"] == catalog["auto"]["ref"])
+    assert auto["tier"] == "free"
+    at = console(token)
+    assert at.button(key="model-opt-auto").label.startswith("Auto")
+    at.button(key="model-opt-auto").click().run()
+    assert at.session_state["composer_model"] == "auto"
+    effort = at.selectbox(key="composer_effort")
+    assert effort.options == [fmt.effort_label(e) for e in auto["reasoning_efforts"]]
+    at.chat_input(key="composer").set_value(SAMPLE_TASK).run()
+    assert not at.exception, at.exception
+    detail = stack.Api(token).run(at.query_params.get("id"))
+    assert (detail["provider"], detail["model"]) == (auto["provider"], auto["model"])
+    assert detail["reasoning_effort"] == auto["default_effort"]
+
+
+def test_the_chosen_reasoning_effort_is_sent_with_the_run(fresh_reviewer):
+    _, token = fresh_reviewer
+    at = pick_model(console(token), token, "anthropic")
+    effort = at.selectbox(key="composer_effort")
+    assert not effort.disabled and "High" in effort.options
+    effort.set_value("high")
+    at.chat_input(key="composer").set_value(SAMPLE_TASK).run()
+    assert not at.exception, at.exception
+    detail = stack.Api(token).run(at.query_params.get("id"))
+    assert (detail["provider"], detail["reasoning_effort"]) == ("anthropic", "high")
 
 
 def test_agent_map_shows_who_works_and_when_the_run_should_finish(fresh_reviewer):
@@ -163,10 +210,12 @@ def test_the_requester_can_reply_when_a_run_finishes(fresh_reviewer, api):
     assert not any(c.key == "reply" for c in console(token).get("chat_input"))  # home page: the composer only
     at = console(token)
     at.button(key=f"hist-{run_id}").click().run()
-    assert not [c for c in at.get("chat_input") if c.key == "reply"]  # paused: no reply yet
+    paused = [c for c in at.get("chat_input") if c.key == "reply"]  # paused: the chat offers another way
+    assert [c.placeholder for c in paused] == ["Or tell ATHENA what to do instead"]
     assert reviewer.decide(run_id, escalation["id"], "approve").status_code == 202
     reviewer.wait_for(run_id, {"completed"})
     at.button(key="refresh").click().run()
+    assert not at.get("iframe")  # a plain-text answer: no preview panel beside the chat
     at.chat_input(key="reply").set_value("Thanks. Who owns the ticket?").run()
     assert not at.exception, at.exception
     assert any(t.value == "Thanks. Who owns the ticket?" for t in at.text)  # shown as your message
@@ -178,6 +227,29 @@ def test_the_requester_can_reply_when_a_run_finishes(fresh_reviewer, api):
     other.query_params["id"] = run_id
     other.switch_page("views/run.py").run()
     assert not [c for c in other.get("chat_input") if c.key == "reply"]
+
+
+def test_typing_during_a_review_stops_the_step_and_hands_the_message_to_athena(fresh_reviewer):
+    _, token = fresh_reviewer
+    reviewer = stack.Api(token)
+    run_id = reviewer.create_run(SAMPLE_TASK)
+    reviewer.wait_for(run_id, {"awaiting_approval"})
+    at = console(token)
+    at.button(key=f"hist-{run_id}").click().run()
+    assert asks_for_review(at)
+    at.chat_input(key="reply").set_value("Only open the ticket, skip the notification.").run()
+    assert not at.exception, at.exception
+    reviewer.wait_for(run_id, {"rejected", "completed", "failed"})
+    if not any(e["event"] == "follow_up_added" for e in reviewer.run(run_id)["events"]):
+        at.button(key="refresh").click().run()  # the run has stopped: the message goes to ATHENA as a reply
+        assert not at.exception, at.exception
+    events = reviewer.run(run_id)["events"]
+    decided = [e["data"] for e in events if e["event"] == "approval_decided"]
+    assert [(d["decision"], d["comment"]) for d in decided] == [
+        ("reject", "Only open the ticket, skip the notification.")]  # stopped, with the message as the reason
+    replies = [e["data"]["message"] for e in events if e["event"] == "follow_up_added"]
+    assert replies == ["Only open the ticket, skip the notification."]  # then handed to ATHENA, once
+    reviewer.wait_for(run_id, {"completed", "failed"})  # replay has no recording for the reply: it fails
 
 
 def test_suggestion_starts_the_recorded_task(fresh_reviewer):
@@ -202,7 +274,7 @@ def test_users_see_and_decide_only_their_own_runs(api, requester_token):
         assert any(b.key == "home-review" for b in at.button)  # their own run waits for them
         assert not any(b.key == f"hist-{others}" for b in at.sidebar.button)
         at.button(key=f"hist-{own}").click().run()
-        assert any("Review required" in m for m in markdown(at))
+        assert asks_for_review(at)
         assert {"approve", "reject"} <= {b.key for b in at.button}
         at.button(key="reject").click().run()
         at.button(key="confirm-decision").click().run()
@@ -234,7 +306,7 @@ def test_preferences_are_saved_per_user_and_apply_on_the_next_sign_in(fresh_revi
                                      "default_provider": "anthropic"}
 
     again = console(token)  # a new browser session
-    assert again.selectbox(key="composer_model").value == "anthropic"  # the preferred provider is preselected
+    assert again.session_state["composer_model"] == "anthropic"  # the preferred provider is preselected
     open_settings(again)
     assert again.toggle(key="pref_confirm").value is False
     again.button(key="restore-defaults").click().run()

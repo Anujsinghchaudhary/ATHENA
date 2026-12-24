@@ -10,8 +10,10 @@ from anthropic import Anthropic
 from anthropic.types import Message as AnthropicMessage
 
 from athena.models import (
+    IMAGE_UNAVAILABLE,
     CompletionRequest,
     CompletionResponse,
+    ImageData,
     Message,
     StopReason,
     ToolCall,
@@ -37,11 +39,25 @@ _STOP_REASONS: dict[str, StopReason] = {
 }
 
 
-def to_messages(messages: list[Message]) -> list[dict[str, Any]]:
+def _user_blocks(msg: Message, images: dict[str, ImageData] | None) -> list[dict[str, Any]]:
+    """Image blocks first, then the text (Anthropic recommends images before the question about them)."""
+    blocks: list[dict[str, Any]] = []
+    for ref in msg.images or []:
+        data = (images or {}).get(ref.id)
+        if data is None:
+            blocks.append({"type": "text", "text": IMAGE_UNAVAILABLE})
+        else:
+            blocks.append({"type": "image",
+                           "source": {"type": "base64", "media_type": data.media_type, "data": data.data_b64}})
+    blocks.append({"type": "text", "text": msg.content})
+    return blocks
+
+
+def to_messages(messages: list[Message], images: dict[str, ImageData] | None = None) -> list[dict[str, Any]]:
     """Convert internal messages to Messages API turns.
 
     * Consecutive tool results become one user turn with one ``tool_result`` block per call.
-    * ``tool_result`` blocks come before any text in a user turn, as the API requires.
+    * ``tool_result`` blocks come before any text or image in a user turn, as the API requires.
     * Assistant turns produced by this adapter are replayed unchanged (thinking blocks keep their signatures).
     """
     turns: list[dict[str, Any]] = []
@@ -54,7 +70,7 @@ def to_messages(messages: list[Message]) -> list[dict[str, Any]]:
 
     for msg in messages:
         if msg.role == "user":
-            push("user", [{"type": "text", "text": msg.content}])
+            push("user", _user_blocks(msg, images))
         elif msg.role == "assistant":
             if msg.provider == AnthropicMessagesProvider.name and msg.provider_items is not None:
                 push("assistant", [dict(block) for block in msg.provider_items])
@@ -103,7 +119,7 @@ class AnthropicMessagesProvider:
             "model": self.model,
             "max_tokens": request.max_output_tokens,
             "system": request.system,
-            "messages": to_messages(request.messages),
+            "messages": to_messages(request.messages, request.images),
             "tools": [
                 {
                     "name": spec.name,

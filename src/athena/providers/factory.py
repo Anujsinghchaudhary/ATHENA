@@ -30,15 +30,17 @@ def _api_key(settings: Settings, provider: ProviderName) -> str:
 
 
 def build_provider(
-    provider: ProviderName, settings: Settings, *, http_client: httpx2.Client | None = None
+    provider: ProviderName, settings: Settings, *, http_client: httpx2.Client | None = None,
+    reasoning_effort: str | None = None,
 ) -> LLMProvider:
+    """``reasoning_effort``: the run's choice; None keeps the ATHENA_* setting."""
     key = _api_key(settings, provider)
     adapter: LLMProvider
     if provider == "openai":
         adapter = OpenAIResponsesProvider(
             model=settings.openai_model,
             api_key=key,
-            reasoning_effort=settings.openai_reasoning_effort,
+            reasoning_effort=reasoning_effort or settings.openai_reasoning_effort,
             timeout_s=settings.llm_timeout_s,
             http_client=http_client,
         )
@@ -46,7 +48,7 @@ def build_provider(
         adapter = AnthropicMessagesProvider(
             model=settings.anthropic_model,
             api_key=key,
-            effort=settings.anthropic_effort,
+            effort=reasoning_effort or settings.anthropic_effort,
             timeout_s=settings.llm_timeout_s,
             http_client=http_client,
         )
@@ -57,7 +59,7 @@ def build_provider(
 
 def build_connection_provider(
     connection: dict[str, Any], api_key: str, model: str, settings: Settings,
-    *, http_client: httpx2.Client | None = None,
+    *, http_client: httpx2.Client | None = None, reasoning_effort: str | None = None,
 ) -> LLMProvider:
     """An adapter for a saved connection. The base URL is checked again here (DNS can change after saving)."""
     preset = BY_KEY.get(connection["preset"])
@@ -79,13 +81,16 @@ def build_connection_provider(
         http_client = httpx2.Client(timeout=settings.llm_timeout_s, follow_redirects=False)
     adapter: LLMProvider
     if preset.family == "openai_responses":
-        adapter = OpenAIResponsesProvider(model=model, api_key=api_key, reasoning_effort=settings.openai_reasoning_effort,
+        adapter = OpenAIResponsesProvider(model=model, api_key=api_key,
+                                          reasoning_effort=reasoning_effort or settings.openai_reasoning_effort,
                                           timeout_s=settings.llm_timeout_s, http_client=http_client, base_url=base_url)
     elif preset.family == "anthropic":
-        adapter = AnthropicMessagesProvider(model=model, api_key=api_key, effort=settings.anthropic_effort,
+        adapter = AnthropicMessagesProvider(model=model, api_key=api_key,
+                                            effort=reasoning_effort or settings.anthropic_effort,
                                             timeout_s=settings.llm_timeout_s, http_client=http_client,
                                             base_url=base_url)
     else:
         adapter = ChatCompletionsProvider(name=preset.key, model=model, base_url=base_url, api_key=api_key,
-                                          timeout_s=settings.llm_timeout_s, http_client=http_client)
+                                          timeout_s=settings.llm_timeout_s, http_client=http_client,
+                                          reasoning_effort=reasoning_effort)
     return ResilientProvider(adapter, max_attempts=settings.llm_max_attempts)

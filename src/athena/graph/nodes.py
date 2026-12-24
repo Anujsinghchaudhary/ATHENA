@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from athena.config import Settings
 from athena.graph import prompts
 from athena.graph.state import AthenaState
+from athena.graph.vision import ImageLoader, latest_images, prepare_images
 from athena.models import (
     AgentName,
     CompletionRequest,
@@ -47,10 +48,16 @@ class MemoryWriter(Protocol):
 @dataclass
 class GraphDeps:
     settings: Settings
-    provider_for: Callable[[str], LLMProvider]
+    # (model ref) or (model ref, reasoning effort) -> provider.
+    provider_for: Callable[..., LLMProvider]
     executor: ToolExecutor
     memory: MemoryWriter
     audit: AuditSink
+    # Loads attached images' bytes for an LLM call (athena.repository.Repository.attachment_data). None: images
+    # are replaced by a placeholder.
+    images: ImageLoader | None = None
+    # model ref -> whether that model can view images. None: assume it can.
+    vision_for: Callable[[str], bool] | None = None
 
 
 def _dump(message: Message) -> dict[str, Any]:
@@ -114,14 +121,21 @@ class Nodes:
         )
 
     def _call_llm(self, state: AthenaState, agent: AgentName, messages: list[Message], tools: list[Any]) -> CompletionResponse:
+        vision = self.deps.vision_for(state["provider"]) if self.deps.vision_for is not None else True
+        messages, images = prepare_images(messages, run_id=state["run_id"], vision=vision,
+                                          max_images=self.settings.image_max_in_context, load=self.deps.images)
         request = CompletionRequest(
             agent=agent,
-            system=prompts.PROMPTS[agent],
+            system=prompts.system_prompt(agent, state.get("agent_profile")),
             messages=messages,
             tools=tools,
             max_output_tokens=self.settings.llm_max_output_tokens,
+            images=images,
         )
-        provider = self.deps.provider_for(state["provider"])
+        effort = state.get("reasoning_effort")
+        # Without an effort the lookup keeps its one-argument form, which older runs and the test fakes use.
+        provider = (self.deps.provider_for(state["provider"]) if effort is None
+                    else self.deps.provider_for(state["provider"], effort))
         response = provider.complete(request)
         self.deps.audit(
             state["run_id"],
@@ -138,6 +152,7 @@ class Nodes:
                 "tool_calls": [c.model_dump(mode="json") for c in response.tool_calls],
                 "usage": response.usage.model_dump(),
                 "request_messages": len(messages),
+                "images": len(images),
             },
         )
         return response
@@ -204,10 +219,14 @@ class Nodes:
         if call.name == "finish":
             update["final_answer"] = args.answer
             return update
+        delegation = _dump(Message(role="user", content=args.instructions))
+        images = latest_images(state["supervisor_messages"])
+        if images:  # the specialist sees the requester's latest images with its instructions
+            delegation["images"] = images
         update.update(
             active_agent=args.agent,
             delegation_call_id=call.id,
-            agent_messages=[_dump(Message(role="user", content=args.instructions))],
+            agent_messages=[delegation],
             pending_tool_calls=[],
             approved_call_ids=[],
         )

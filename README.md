@@ -64,7 +64,7 @@ flowchart LR
   `run_id:tool_call_id`. After a crash the resumed step returns the stored result instead of calling the tool.
 
 **Frontend choice: Streamlit.** The whole system is Python, so a Streamlit console reuses the same models and
-needs no separate build toolchain. Streamlit's `AppTest` also lets pytest click the real Approve and Reject buttons
+needs no separate build toolchain. Streamlit's `AppTest` also lets pytest click the real approve and reject chips
 headlessly, which the escalation check relies on.
 
 ## State machine
@@ -131,8 +131,9 @@ docker compose exec api python -m athena.cli create-token --username alice --rol
   creator's past runs). A run or connection you may not see answers 404. Keys are encrypted and never shown again;
   responses carry only the last four characters, and only to the key's owner.
 * **Guests** keep their history as long as the browser tab: a reload starts a new guest. A guest's data (runs,
-  audit events, keys, memory) is deleted once their session ended more than `ATHENA_GUEST_RETENTION_HOURS` (24)
-  ago; the worker checks every hour, or run `docker compose exec worker python -m athena.cli purge-guests`.
+  audit events, keys, memory, skills and custom agents) is deleted once their session ended more than
+  `ATHENA_GUEST_RETENTION_HOURS` (24) ago; the worker checks every hour, or run
+  `docker compose exec worker python -m athena.cli purge-guests`.
 * **Admins** see everyone's runs (the sidebar switches between Mine and Everyone), decide any run, share
   connections, and are the only ones who can use the presets with a custom URL (Kiro, Ollama, Other), because those
   make the server call addresses on its own network.
@@ -174,26 +175,56 @@ The console is laid out like ChatGPT: each run is a conversation with the agents
 
 ![The console home](docs/screenshots/home.png)
 
-* **Sidebar:** a highlighted New run button (and, for admins, a Mine / Everyone switch), a rounded search field,
+* **Sidebar:** a highlighted New run button and a **Skills & Agents** entry under it (and, for admins, a Mine /
+  Everyone switch), a rounded search field,
   runs waiting for review under an amber NEEDS REVIEW label, history grouped by day under small uppercase labels
   with a colored status icon on each row and the open run highlighted, and an account menu with Settings and Your
   API keys. Guests also find **Sign in with Google** (when configured) and **Use an access token** there; everyone
   else finds Sign out.
 * **New run:** guests see a banner that their runs last as long as the tab. Type the task in the raised, rounded
-  composer (it shows an indigo focus ring); pick the model and step budget in the row under it. The model dropdown
-  lists the built-in OpenAI and Anthropic models, the shared connections' models and every model of your own
-  verified API connections; **Add API** next to it opens the API connections settings. A caption shows how many
+  composer (it shows an indigo focus ring); pick the model, reasoning effort and step budget in the row under it.
+  The model picker lists the built-in OpenAI and Anthropic models, the shared connections' models and every model
+  of your own verified API connections, each with its company logo and a pill: green **Free** (shared models, which
+  count against the daily free runs, OpenRouter `:free` models and local Ollama) or blue **Paid** (billed to your own
+  API key). **Auto** at the top uses the most efficient free model; once your daily free runs are used it only
+  picks quota-free models (Ollama, OpenRouter `:free`). With more than 8 models a search box filters the list,
+  which shows at most 50 rows. The reasoning effort dropdown lists the efforts
+  the chosen model accepts and shows **Not available** for models without one. The **Agent** dropdown right beside
+  it picks who works on the run: **ATHENA (default)** or one of your saved custom agents, plus a checkbox for every
+  skill you installed (an agent's own skills show ticked and greyed out), with shortcuts to **Install skills** and
+  **Build an agent**. **Add API** in the same row opens the API
+  connections settings. A caption shows how many
   free runs are left today. In replay mode the pill suggestion "EU checkout payment timeouts" starts the one task
   the recordings can answer.
 * **A run:** a title bar with the run's status (and a pulsing **Working** marker while it is queued or running), your
   task, then ATHENA's turns (a collapsed list of steps, the specialist's report, and a card with an indigo edge for
   each proposed action with every argument), your decisions, and the final answer. Messages fade in as they
   appear; with the OS setting "reduce motion" nothing animates. When a run needs a decision, its creator (or an
-  admin) gets an amber review card with Approve and Reject, with a confirmation step by default. When a run has
+  admin) sees ATHENA ask in the chat (for example "Should I go ahead and create the ticket and send the
+  notification?") with suggested answers as chips: go ahead, stop, or **Show me what you saw**. A go-ahead or stop
+  asks for confirmation by default, and the chip's text is recorded as the decision comment. The creator can also
+  type in the chat instead: that stops the proposed step with the message as the reason, then hands the message to
+  ATHENA as a reply once the run has stopped. When a run has
   finished, a **Reply to ATHENA** box lets its creator answer (for example when ATHENA asked a question): the agents
   continue the same conversation with the same model, and earlier actions do not run again. The **Agent map** button in the run's header shows
   a live mind map of the agents: the agent working now glows with its name and current task, and the panel
-  estimates when the run will finish (see [docs/ui.md](docs/ui.md#agent-map)).
+  estimates when the run will finish (see [docs/ui.md](docs/ui.md#agent-map)). When the agents write code (ask
+  ATHENA to build a page, a chart or a small UI), a **Live preview** panel opens beside the chat: HTML, SVG, CSS
+  and JavaScript run there in a sandbox with no network access and update as the run goes on, and other
+  languages are shown as code and never run (see [docs/ui.md](docs/ui.md#live-preview)).
+* **Skills & Agents** (sidebar) has two tabs, and what you save there stays in ATHENA's memory for your account
+  (for a guest, for the browser tab's session). **Skills:** install a skill from GitHub by pasting a repository
+  (`https://github.com/owner/repo`, its root `SKILL.md`), a folder (`.../tree/<branch>/<path>`), a file
+  (`.../blob/<branch>/<path>/SKILL.md`), a `https://raw.githubusercontent.com/...` link or the shorthand
+  `owner/repo/path` (`https://` may be left out); or upload a `SKILL.md` (at most 32 KB) or a `.zip` of the skill
+  folder. A skill is keyed by its `name`, so installing one with the name of a skill you already have replaces it,
+  and the page says so. Each installed skill shows its source,
+  a **View** of its instructions and **Remove**. **Agents:** build an agent from scratch with a name, what it is for,
+  its role and goal, rules (one per line), an answer style and skills; a live preview shows exactly what ATHENA will
+  be told, and **Save to memory** stores it. Saved agents can be edited, deleted, or used with **Use in a new run**,
+  which opens the composer with that agent chosen. Skills are instructions only: ATHENA stores the `SKILL.md` text,
+  never runs scripts from a skill, and every action with side effects still needs a reviewer. An agent steers the
+  supervisor, researcher and operator; it cannot add tools or change the security rules.
 * **Settings** (account menu) has four tabs: **API connections** (below); **Preferences** (auto-refresh, relative
   or absolute times, history length, built-in model preselected for new runs, decision confirmation), saved to
   your account; **Account** (who you are, your access and today's free runs); and **System** (the server's
@@ -215,7 +246,7 @@ see the shared connections):
    model list with the key. A green **Connected · N models** badge means the key works; a red badge says why it
    did not, for example a rejected key, a URL that does not answer, or rate limiting.
 3. **Save connection** is enabled only after a successful Verify of the same details. The connection's models then
-   appear in your home screen's model dropdown (admins can share it with everyone instead); a saved connection can
+   appear in your home screen's model picker (admins can share it with everyone instead); a saved connection can
    be verified again or removed.
 
 ![Verified connection](docs/screenshots/connection-verified.png)
@@ -251,14 +282,32 @@ Sessions: `POST /auth/guest` (no auth; a guest session token, returned once), `P
 creator or an admin), `POST /runs/{id}/messages` (`{"message": ...}`: the creator replies to a finished run, which
 continues the conversation; 409 while it is working or paused; counts like a run on shared models), `GET /me` (who you are, your access and `quota`) and `PUT /me/preferences` (console
 preferences), `GET /config` (non-secret server settings), `GET /models` (every model you can run on, each with
-`shared`), `GET /providers` (the provider presets, with `admin_only`) and `GET /connections` (yours; admins also
+`shared`, `tier` (`free` for shared models, OpenRouter `:free` models and Ollama; `paid` for your own key), `company`
+(the maker, for the logo), `reasoning_efforts` (empty when the model has none) and `default_effort`, plus `auto.ref`,
+the free model Auto picks), `GET /providers` (the provider presets, with `admin_only`) and `GET /connections` (yours; admins also
 get the shared ones). Anyone can manage their own connections: `POST /connections/test` (Verify without saving),
 `POST /connections` (`"shared": true` needs an admin), `POST /connections/{id}/verify`, `DELETE /connections/{id}`
 (409 while active runs use it); custom-URL presets answer 403 for non-admins. A run or connection you may not see
 answers 404; a run over the daily limit answers 429 with `Retry-After`.
+Skills and custom agents (yours only; another user's answer 404): `GET /skills` (without instructions),
+`POST /skills` (`{"content": "<SKILL.md text>"}`, at most 32 KB; 201 new, 200 when a skill of that name was
+replaced, and the body's `created` says which; 422 for an
+invalid file), `POST /skills/github` (`{"url": ...}`; only GitHub addresses, fetched from
+`raw.githubusercontent.com`; 422 for other URLs or no `SKILL.md`, 502 when GitHub cannot be reached),
+`GET /skills/{id}` (with instructions), `DELETE /skills/{id}`, `GET /agents`, `POST /agents` (`name`,
+`description`, `role`, `rules`, `style`, `skill_ids`; 409 for a duplicate name; 422 when the agent and its skills
+are over the 48,000-character run profile cap), `PUT /agents/{id}` and
+`DELETE /agents/{id}`.
 Responses never include a stored key, only its last four characters. `POST /runs` also accepts `provider`,
-`model_ref` (a `ref` from `GET /models`, such as `connection:<id>/<model>`) and `max_steps` (up to the server's
-limit). Traces: Jaeger UI at <http://127.0.0.1:16686>, service `athena-worker`, tag `athena.run_id`.
+`model_ref` (a `ref` from `GET /models`, such as `connection:<id>/<model>`, or `auto` for the most efficient free
+model; 422 when there is none; with `auto` an effort the picked model lacks is dropped instead), `reasoning_effort` (one of the model's `reasoning_efforts`; 422 otherwise), `agent_id` (one of
+your custom agents) and `skill_ids` (more of your skills, up to 10 with the agent's), which the run keeps as a
+snapshot and its summary shows as `agent` and `skills`, and `max_steps` (up to the server's
+limit). `POST /runs` and `POST /runs/{id}/messages` take `images`: up to `ATHENA_IMAGE_MAX_PER_MESSAGE` objects
+`{"data_b64", "filename", "media_type"}` (PNG, JPEG, WEBP or GIF, decided from the bytes), on a model whose
+`GET /models` entry has `"vision": true` (422 `model_does_not_support_images` otherwise). `GET /runs/{id}` lists
+their metadata in `attachments`, and `GET /runs/{id}/attachments/{attachment_id}` returns one image to whoever may
+see the run. Details: [docs/design.md §9](docs/design.md#9-images). Traces: Jaeger UI at <http://127.0.0.1:16686>, service `athena-worker`, tag `athena.run_id`.
 
 ## Running the checks
 
@@ -266,13 +315,15 @@ All checks run with the stack up (`docker compose up -d --build --wait`) and use
 
 | Check | Command | What it asserts |
 | --- | --- | --- |
-| Everything | `uv run pytest` | All checks below, the console tests and unit tests (289 tests) |
+| Everything | `uv run pytest` | All checks below, the console tests and unit tests (747 tests) |
 | Crash-resume | `uv run pytest tests/integration/test_crash_resume.py` | A worker is SIGKILLed after `create_ticket` committed and before the checkpoint; after restart the run resumes from the last checkpoint (new checkpoint's parent is the pre-crash one), each tool has exactly one committed execution, `create_ticket` was served from the ledger, no LLM step ran twice |
 | Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; open each from the sidebar and approve one and reject the other with the console's buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth enforced, and another user's run answers 404 |
 | Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: a visitor lands on the home page as a guest, starts the sample run and approves it; bad tokens are refused, a pasted token signs in and sign-out returns to a new guest; the Google buttons appear only with a complete `[auth]` configuration; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; users see and decide only their own runs (a link to another's run shows Not found); sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; the run page's Agent map shows who is working and the estimated finish, and marks Human review as waiting while a run is paused; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |
 | Access | `uv run pytest tests/integration/test_access.py` | Guest sessions with a daily quota; guests and requesters cannot list, open or decide each other's runs, admins see all (`mine=true` for their own); private connections are invisible and unusable to others, shared ones appear as models only; guests get 403 for custom URLs and sharing; the 6th guest run on a shared model gets 429 with `Retry-After` while a run on the guest's own key completes; the signed-in limit of 20; Google sign-in through a local fake JWKS (valid, expired, wrong audience, forged signature, admin and unverified emails); `purge-guests` deletes a gone guest's data and keeps current guests and guests with a running run |
 | Provider parity | `uv run pytest tests/unit/test_provider_parity.py` | The same scenario through the OpenAI and Anthropic adapters (real SDKs, vcrpy cassettes) yields the identical normalized tool-call sequence (no stack needed) |
 | API connections | `uv run pytest tests/integration/test_connections_api.py` | Against a local fake OpenAI-compatible server: Verify reports a good and a wrong key without saving; a saved connection's models appear in `GET /models` and a run on one completes the full scenario, approval included; a revoked key shows as failed after Verify; names are unique; a Kiro Crew gateway connects but runs on it are refused; internal and metadata URLs are refused; only admins share connections or use custom-URL presets (refused before any call); the console flow (tile, Verify, green badge, Save, dropdown) works through `AppTest` |
+| Skills and agents | `uv run pytest tests/integration/test_skills_agents.py` | Upload a `SKILL.md` (201, then 200 when updated), invalid files and non-GitHub URLs get 422; listings omit the instructions; build, edit and delete custom agents (409 for a duplicate name); a run with an agent and skills stores the snapshot, carries them into the prompts after the unchanged first line and pauses for review in replay mode; another user's skills and agents answer 404 and cannot be used; the console flow through `AppTest`: the Skills & Agents page lists a skill, refuses a non-GitHub address, uploads a `SKILL.md`, builds, edits and saves an agent to memory, and a run started from the composer's Agent dropdown carries the agent and skills |
+| Images | `uv run pytest tests/integration/test_images_api.py tests/unit/test_images.py` | A task image is stored normalized (PNG/JPEG, EXIF and GPS removed, downscaled) and served to its owner with `nosniff`, `inline` and `private` headers; other guests and users get 404; SVG, HEIC, bad base64, truncated files and a fifth image get 422 with a code and no echoed data, oversized images and bodies 413, and nothing is recorded; models without vision get 422 `model_does_not_support_images`; on a fake vision model the provider receives the task and reply images as `image_url` parts while checkpoints hold no image bytes; the recorded scenario runs with an image on both server providers; deleting a run deletes its images |
 | Fresh clone | `git clone <repo> athena && cd athena && docker compose up -d --build --wait && uv run pytest` | The full suite passes from a clean checkout |
 
 Other tests: `tests/integration/test_tracing_and_ledger.py` checks that Jaeger holds a span for every LLM call,
@@ -297,6 +348,11 @@ arguments of every tool call so far. Tool results are ignored because they hold 
 ticket numbers. A worker resumed after a crash therefore gets the next recorded step, however many calls the dead
 process made.
 
+Images: the matcher reads only the text parts of a user message, so a run with images replays the recording of
+the same text. Before a request is written to a cassette in record mode, every image's base64 data is replaced by
+the SHA-256 of its bytes (`athena.providers.replay.scrub_images`), so cassettes never hold attached screenshots.
+The synthesized cassettes contain no image requests; recording how a real model answers an image needs live keys.
+
 To record real responses: delete the two cassette files, set the keys, set `ATHENA_LLM_MODE=record`, and run the
 scenario (`uv run pytest tests/unit/test_provider_parity.py` in that environment, or a run through the stack).
 Real responses will differ from the synthesized ones, so update `tests/support/scenario.py` to match.
@@ -312,6 +368,11 @@ All settings are environment variables (`src/athena/config.py`); Compose reads `
 | `ATHENA_DEFAULT_PROVIDER` | `openai` | Provider for runs that do not choose one |
 | `ATHENA_OPENAI_MODEL`, `ATHENA_ANTHROPIC_MODEL` | `gpt-6.2-sol`, `claude-sonnet-5-6` | Model snapshots |
 | `ATHENA_MAX_STEPS` | `12` | LLM calls per approval window |
+| `ATHENA_IMAGE_MAX_BYTES` | `5242880` (5 MB) | Largest attached image file |
+| `ATHENA_IMAGE_MAX_PER_MESSAGE` | `4` | Images per task or reply (at most 16) |
+| `ATHENA_IMAGE_MAX_PIXELS` | `40000000` | Largest width x height, read from the header before decoding (decompression-bomb guard) |
+| `ATHENA_IMAGE_MAX_EDGE` | `1568` | Images are stored downscaled to this long edge in pixels |
+| `ATHENA_IMAGE_MAX_IN_CONTEXT` | `8` | Newest images of the conversation sent with each LLM call; older ones become a note |
 | `POSTGRES_PASSWORD` | local-development value | Database password |
 | `ATHENA_TASK_SOFT_TIME_LIMIT_S`, `ATHENA_TASK_TIME_LIMIT_S`, `ATHENA_BROKER_VISIBILITY_TIMEOUT_S` | `900`, `960`, `1200` | Celery soft and hard limits; Redis redelivery delay (must exceed the hard limit) |
 | `ATHENA_API_PORT`, `ATHENA_UI_PORT`, `ATHENA_PG_PORT`, `ATHENA_JAEGER_PORT` | `8000`, `8501`, `55432`, `16686` | Host ports on 127.0.0.1 |

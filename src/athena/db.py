@@ -206,6 +206,65 @@ SCHEMA: list[str] = [
     """,
     "CREATE INDEX IF NOT EXISTS run_messages_run_idx ON run_messages (run_id, id)",
     "CREATE INDEX IF NOT EXISTS run_messages_created_by_idx ON run_messages (created_by, created_at)",
+    # The reasoning effort a run asked for (athena.providers.capabilities.EFFORTS); NULL uses the server setting.
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS reasoning_effort text",
+    "ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_reasoning_effort_check",
+    ("ALTER TABLE runs ADD CONSTRAINT runs_reasoning_effort_check CHECK (reasoning_effort IS NULL OR "
+     "reasoning_effort IN ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'))"),
+    # Skills and custom agents saved per user (athena.library). A skill is only its SKILL.md text; nothing runs.
+    """
+    CREATE TABLE IF NOT EXISTS skills (
+        id uuid PRIMARY KEY,
+        owner text NOT NULL,
+        name text NOT NULL,
+        description text NOT NULL,
+        instructions text NOT NULL,
+        source text NOT NULL CHECK (source IN ('upload', 'github')),
+        source_url text,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS skills_owner_name_key ON skills (owner, lower(name))",
+    """
+    CREATE TABLE IF NOT EXISTS custom_agents (
+        id uuid PRIMARY KEY,
+        owner text NOT NULL,
+        name text NOT NULL,
+        description text NOT NULL DEFAULT '',
+        role text NOT NULL DEFAULT '',
+        rules text NOT NULL DEFAULT '',
+        style text NOT NULL DEFAULT '',
+        instructions text NOT NULL,
+        skill_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS custom_agents_owner_name_key ON custom_agents (owner, lower(name))",
+    # The run's snapshot of the chosen agent and skills (athena.agents.build_profile), so later edits never change it.
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS agent_profile jsonb",
+    # Images attached to a run's task (message_id NULL) or to a reply (athena.images normalized them). Deleting the
+    # run or the reply deletes its images. Graph state and checkpoints hold only the ids.
+    """
+    CREATE TABLE IF NOT EXISTS attachments (
+        id uuid PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+        message_id bigint REFERENCES run_messages (id) ON DELETE CASCADE,
+        owner text NOT NULL,
+        media_type text NOT NULL CHECK (media_type IN ('image/png', 'image/jpeg')),
+        filename text NOT NULL DEFAULT '',
+        width integer NOT NULL CHECK (width > 0),
+        height integer NOT NULL CHECK (height > 0),
+        byte_size integer NOT NULL CHECK (byte_size > 0),
+        sha256 text NOT NULL,
+        data bytea NOT NULL,
+        position smallint NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now()
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS attachments_run_idx ON attachments (run_id, created_at, position)",
+    "CREATE INDEX IF NOT EXISTS attachments_message_idx ON attachments (message_id)",
 ]
 
 

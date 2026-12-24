@@ -1,7 +1,12 @@
 """ChatGPT-style building blocks: the run history sidebar, conversation turns and the settings dialog.
 
 Rule (unchanged): user, model and tool text is rendered with ``st.text``, ``st.code`` or ``st.json``. Widget labels
-that must show such text (sidebar history) pass through ``fmt.safe_label`` first.
+that must show such text (sidebar history) pass through ``fmt.safe_label`` first. Model replies go through
+``model_text``: fenced code blocks become ``st.code`` cards, the prose around them stays ``st.text``. Attached images
+render with ``st.image`` from the API's normalized bytes; their file names are sanitized and shown with ``st.text``.
+The one place
+model output runs as HTML is the live preview panel (``preview_panel``), inside a sandboxed frame with an opaque
+origin and no network access (see ``preview``).
 """
 
 from __future__ import annotations
@@ -11,6 +16,7 @@ from typing import Any
 
 import streamlit as st
 
+from athena.images import safe_filename
 from athena.preferences import UserPreferences
 from athena.ui import format as fmt
 from athena.ui import session, sign_in
@@ -19,6 +25,7 @@ from athena.ui.components import ASSETS, timezone, when
 
 HOME_PAGE = "views/home.py"
 RUN_PAGE = "views/run.py"
+LIBRARY_PAGE = "views/library.py"
 AGENT_AVATAR = str(ASSETS / "mark.svg")
 USER_AVATAR = "user"
 REVIEWER_AVATAR = ":material/gavel:"
@@ -33,6 +40,13 @@ def new_chat() -> None:
     st.switch_page(HOME_PAGE)
 
 
+def open_library(tab: str = "Skills") -> None:
+    """The Skills & Agents page, on its ``tab`` ("Skills" or "Agents")."""
+    st.session_state["library_tab"] = tab
+    st.session_state.pop("library_tabs", None)  # the tab bar's own state would win over the requested tab
+    st.switch_page(LIBRARY_PAGE)
+
+
 # Sidebar ------------------------------------------------------------------------------------------------
 def history_mine() -> bool:
     """Whether the pages fetch only the caller's runs. Admins choose in the sidebar; everyone else sees their own."""
@@ -45,6 +59,9 @@ def sidebar(runs: list[dict[str, Any]], current_id: str | None) -> None:
     with st.sidebar:
         if st.button("New run", key="sidebar-new", icon=":material/edit_square:", type="tertiary", width="stretch"):
             new_chat()
+        if st.button("Skills & Agents", key="sidebar-library", icon=":material/extension:", type="tertiary",
+                     width="stretch"):
+            open_library()
         if session.is_admin():
             st.segmented_control("History", HISTORY_SCOPES, default=HISTORY_SCOPES[0], key="history_scope",
                                  required=True, label_visibility="collapsed", width="stretch",
@@ -243,14 +260,47 @@ def _save(preferences: UserPreferences, message: str) -> None:
 
 
 # Conversation --------------------------------------------------------------------------------------------
-def user_message(text: str, caption: str | None = None) -> None:
+THUMBNAIL_WIDTH = 220
+
+
+@st.cache_data(max_entries=128, ttl=3600, show_spinner=False)
+def _attachment_bytes(username: str, run_id: str, attachment_id: str) -> bytes:
+    """An attached image's bytes. ``username`` is part of the cache key, so one user's cache never serves another."""
+    with session.api() as api:
+        return api.attachment(run_id, attachment_id)
+
+
+def attachment_thumbnails(run_id: str, items: list[dict[str, Any]], key: str) -> None:
+    """Thumbnails of a message's images. Streamlit's fullscreen button on each shows it full size. File names are
+    sanitized again and shown with ``st.text``, never as Markdown or HTML."""
+    with st.container(horizontal=True, gap="small", key=key):
+        for item in items:
+            with st.container(width=THUMBNAIL_WIDTH, gap=None):
+                try:
+                    data = _attachment_bytes(str(session.user().get("username", "")), run_id, item["id"])
+                except ApiError:
+                    st.caption("Image unavailable")
+                    continue
+                # "stretch" inside the fixed-width column: Streamlit sends the whole image instead of a copy resized
+                # to the thumbnail width, so the fullscreen view is sharp.
+                st.image(data, width="stretch")
+                st.text(safe_filename(item.get("filename") or ""), width="stretch")
+
+
+def user_message(text: str, caption: str | None = None, *, run_id: str | None = None,
+                 images: list[dict[str, Any]] | None = None, key: str = "user") -> None:
+    """``images``: the message's attachments (GET /runs/{id} ``attachments``); ``key`` is unique per message."""
     with st.chat_message("user", avatar=USER_AVATAR):
         st.text(text)
+        if images and run_id:
+            attachment_thumbnails(run_id, images, key=f"thumbs-{key}")
         if caption:
             st.caption(caption)
 
 
-def assistant_turn(turn: dict[str, Any], prefs: UserPreferences, *, working: bool, position: int = 0) -> None:
+def assistant_turn(turn: dict[str, Any], prefs: UserPreferences, *, working: bool, position: int = 0,
+                   question: str | None = None) -> None:
+    """``question``: for the review that is still open, the agent's plain question replaces the technical reason."""
     events = turn["events"]
     with st.chat_message("assistant", avatar=AGENT_AVATAR):
         if events:
@@ -262,23 +312,17 @@ def assistant_turn(turn: dict[str, Any], prefs: UserPreferences, *, working: boo
                         st.badge("", icon=meta.icon, color=meta.color)  # type: ignore[arg-type]
                         st.text(meta.label, width="stretch")
                         st.caption(when(event.get("ts"), prefs), width="content")
-        report = _last_report(events)
+        report = fmt.last_report(events)
         if report:
-            st.text(report)
+            model_text(report, key=f"report-{position}")
         escalation = turn.get("escalation")
         if escalation:
-            st.text(escalation.get("reason", ""))
+            if not question:
+                st.text(escalation.get("reason", ""))
             for number, call in enumerate(escalation.get("tool_calls", [])):
                 action_card(call, key=f"action-{position}-{number}")
-
-
-def _last_report(events: list[dict[str, Any]]) -> str | None:
-    """The last plain reply (no tool call) from a specialist in this turn: its report to the supervisor."""
-    for event in reversed(events):
-        data = event.get("data") or {}
-        if event.get("event") == "llm_call" and not data.get("tool_calls") and data.get("text"):
-            return data["text"]
-    return None
+            if question:
+                st.text(question)
 
 
 def action_card(call: dict[str, Any], key: str | None = None) -> None:
@@ -295,6 +339,29 @@ def action_card(call: dict[str, Any], key: str | None = None) -> None:
             content.text(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))
 
 
+def model_text(text: str, key: str) -> None:
+    """A model reply: prose as ``st.text`` and each fenced code block as a code card. ``key`` is unique per reply."""
+    for number, segment in enumerate(fmt.split_code_blocks(text)):
+        if segment.kind == "code":
+            code_card(segment.content, segment.language, key=f"code-{key}-{number}")
+        else:
+            st.text(segment.content)
+
+
+def code_card(code: str, language: str, key: str) -> None:
+    """A dark code card: a header with the language badge and name, then the highlighted code. The copy button is
+    st.code's own, which copies the whole block; CSS moves it into the header. Badge and name come from the fixed
+    ``fmt.code_language`` table (an unknown tag only when it is plain characters) and render as text anyway."""
+    badge, label, highlight = fmt.code_language(language)
+    with st.container(key=key, gap=None):  # keyed so CSS (st-key-code-...) can render the card
+        with st.container(horizontal=True, vertical_alignment="center", gap="small", key=f"codebar-{key}"):
+            if badge:
+                with st.container(width="content", key=f"codebadge-{key}"):
+                    st.text(badge, width="content")
+            st.text(label, width="content")
+        st.code(code, language=highlight)
+
+
 def decision_message(turn: dict[str, Any], prefs: UserPreferences) -> None:
     data = turn["data"]
     approved = data.get("decision") == "approve"
@@ -309,19 +376,19 @@ def decision_message(turn: dict[str, Any], prefs: UserPreferences) -> None:
         st.text(f"{reviewer}: {data['comment']}" if data.get("comment") else reviewer)
 
 
-def answer_message(text: str) -> None:
-    """An earlier final answer in a conversation that continued after it."""
+def answer_message(text: str, key: str = "answer") -> None:
+    """An earlier final answer in a conversation that continued after it. ``key``: unique per answer on the page."""
     with st.chat_message("assistant", avatar=AGENT_AVATAR):
-        st.text(text)
+        model_text(text, key=key)
 
 
 def final_message(detail: dict[str, Any]) -> None:
     with st.chat_message("assistant", avatar=AGENT_AVATAR):
         if detail["status"] == "completed":
-            st.text(detail["final_answer"] or "Done.")
+            model_text(detail["final_answer"] or "Done.", key="final")
         elif detail["status"] == "rejected":
             st.badge("Stopped", icon=":material/block:", color="violet")
-            st.text(detail["final_answer"] or "The run was stopped by a reviewer.")
+            model_text(detail["final_answer"] or "The run was stopped by a reviewer.", key="final")
         elif detail["status"] == "failed":
             st.badge("Failed", icon=":material/error:", color="red")
             st.code(detail.get("error") or "The run failed.", language=None, wrap_lines=True)

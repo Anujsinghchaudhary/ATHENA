@@ -11,8 +11,10 @@ from openai import OpenAI
 from openai.types.responses import Response
 
 from athena.models import (
+    IMAGE_UNAVAILABLE,
     CompletionRequest,
     CompletionResponse,
+    ImageData,
     Message,
     StopReason,
     ToolCall,
@@ -37,7 +39,23 @@ def parse_arguments(raw: str) -> tuple[dict[str, Any], str | None]:
     return value, None
 
 
-def to_input_items(messages: list[Message]) -> list[dict[str, Any]]:
+def _user_content(msg: Message, images: dict[str, ImageData] | None) -> str | list[dict[str, Any]]:
+    """A plain string, or image parts followed by the text when the message has images."""
+    if not msg.images:
+        return msg.content
+    parts: list[dict[str, Any]] = []
+    for ref in msg.images:
+        data = (images or {}).get(ref.id)
+        if data is None:
+            parts.append({"type": "input_text", "text": IMAGE_UNAVAILABLE})
+        else:
+            parts.append({"type": "input_image", "image_url": f"data:{data.media_type};base64,{data.data_b64}",
+                          "detail": "high"})
+    parts.append({"type": "input_text", "text": msg.content})
+    return parts
+
+
+def to_input_items(messages: list[Message], images: dict[str, ImageData] | None = None) -> list[dict[str, Any]]:
     """Convert internal messages to Responses API input items.
 
     Assistant turns produced by this adapter are replayed verbatim (``provider_items``), which keeps
@@ -46,7 +64,7 @@ def to_input_items(messages: list[Message]) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for msg in messages:
         if msg.role == "user":
-            items.append({"role": "user", "content": msg.content})
+            items.append({"role": "user", "content": _user_content(msg, images)})
         elif msg.role == "assistant":
             if msg.provider == OpenAIResponsesProvider.name and msg.provider_items is not None:
                 items.extend(msg.provider_items)
@@ -90,7 +108,7 @@ class OpenAIResponsesProvider:
         return {
             "model": self.model,
             "instructions": request.system,
-            "input": to_input_items(request.messages),
+            "input": to_input_items(request.messages, request.images),
             "tools": [
                 {
                     "type": "function",
