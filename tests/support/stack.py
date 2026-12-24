@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 import subprocess
 import time
 from collections.abc import Callable
@@ -52,6 +53,8 @@ def compose(*args: str, env: dict[str, str] | None = None, timeout: float = 600)
         env={**os.environ, **(env or {})},
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
     )
     if result.returncode != 0:
@@ -77,6 +80,36 @@ def create_token(username: str, role: str) -> str:
     output = compose("exec", "-T", "api", "python", "-m", "athena.cli", "create-token", "--username", username,
                      "--role", role)
     return output.strip().splitlines()[-1].strip()
+
+
+def start_guest() -> str:
+    """A guest session token, as the console gets one for a new visitor."""
+    response = httpx2.post(f"{api_url()}/auth/guest", timeout=15)
+    assert response.status_code == 201, response.text
+    return response.json()["token"]
+
+
+def insert_session(db: psycopg.Connection[Any], username: str, kind: str, *, email: str | None = None,
+                   email_verified: bool = False, expires_in_hours: float = 1) -> str:
+    """A console session written straight to the database (negative hours: already expired)."""
+    from athena.repository import Repository
+
+    token = secrets.token_urlsafe(32)
+    db.execute(
+        "INSERT INTO user_sessions (token_hash, username, kind, email, email_verified, display_name, created_at, "
+        "expires_at) VALUES (%s, %s, %s, %s, %s, '', now() - interval '1 day', now() + make_interval(secs => %s))",
+        (Repository.hash_token(token), username, kind, email, email_verified, expires_in_hours * 3600),
+    )
+    return token
+
+
+def encrypt_in_api(plaintext: str) -> str:
+    """Encrypt with the stack's own key (only the API and worker containers hold it)."""
+    return compose(
+        "exec", "-T", "api", "python", "-c",
+        f"from athena.config import get_settings; from athena.connections.secrets import encrypt; "
+        f"print(encrypt(get_settings(), {plaintext!r}))",
+    ).strip().splitlines()[-1]
 
 
 class Api:
