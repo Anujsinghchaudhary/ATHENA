@@ -9,8 +9,8 @@ their work, and when they need a decision you reply by approving or rejecting.
 
 | Area | Contents |
 | --- | --- |
-| Sidebar | New run, search, runs waiting for review, run history grouped by day (Today, Yesterday, Previous 7 days, Previous 30 days, Older), and an account menu at the bottom with Settings, API connections and Sign out (hidden when the console signed you in automatically) |
-| Home (new run) | A greeting, the composer, a model dropdown (built-in models and every model of your verified API connections), a step-budget popover, an Add API button, a Replay or Live badge for the selected model, a "waiting for your review" shortcut for reviewers, and a suggestion that starts the recorded task |
+| Sidebar | New run, search, runs waiting for review, run history grouped by day (Today, Yesterday, Previous 7 days, Previous 30 days, Older), and an account menu at the bottom. Admins also get a Mine / Everyone switch under New run (default Mine). The account menu holds Settings and Your API keys; guests also find Sign in with Google (when configured) and a collapsed Use an access token form, everyone else Sign out |
+| Home (new run) | A greeting, the composer, a model dropdown (built-in models and every model of your verified API connections), a step-budget popover, an Add API button, a Replay or Live badge for the selected model, the free runs left today (guests and Google users), a "waiting for your review" shortcut for your own paused runs, and a suggestion that starts the recorded task. Guests see a banner that their runs last as long as the tab, with Sign in with Google when it is configured |
 | Run | A header (status, Details popover with provider, model, progress and tool ledger, Refresh, and an Agent map button that shows or hides the [agent map](#agent-map)), then the conversation and, when the run is paused, a review bar with Approve / Reject |
 | Settings | A dialog from the account menu with four tabs: API connections, Preferences, Account, System |
 
@@ -107,11 +107,11 @@ the SVG, in light or dark colors to match the theme.
 | Preferences | History length | 30, 60, 150 runs | 60 |
 | Preferences | Built-in model preselected for new runs | Server default, OpenAI, Anthropic | Server default |
 | Preferences | Confirm before approving or rejecting | on, off | on |
-| Account | Name, role, how you are signed in (automatically by the console, or with a pasted token) | read-only | |
+| Account | Who you are, your access (Admin, Signed in with Google, Guest, or Access token with its role), today's free runs on shared models, and how long your history lasts | read-only | |
 | System | LLM mode, models, whether each key is set (never the key), limits, links to traces and the API reference | read-only | |
 
 Only the Preferences tab has a Save button, so it is clear what Save applies to. The dialog opens on Preferences
-from the account menu's Settings, and on API connections from the account menu's API connections and from Add API
+from the account menu's Settings, and on API connections from the account menu's Your API keys and from Add API
 on the home screen. Closing the dialog refreshes the page, so a new connection's models are in the dropdown at once.
 
 ## API connections
@@ -122,11 +122,13 @@ The tab has three parts:
 
 1. **Built in**: OpenAI and Anthropic as configured by the server's environment, each with a Connected or Not
    connected badge, and a Replay or Live badge for the LLM mode.
-2. **Your connections**: one card per saved connection with its status badge, the last Verify message, the base
-   URL, the key's last four characters, when it was last verified, and its models in an expander. Reviewers get
-   Verify (checks the stored key again) and Remove on each card.
-3. **Add a provider** (reviewers only): a row of provider tiles. Picking one opens a form with the provider's
-   description, a link to its key page, and Name, Base URL (Ollama and Other only) and API key fields.
+2. **Your API keys** (and, for admins, **Shared with everyone** above it): one card per connection with its status
+   badge, the last Verify message, the base URL, the key's last four characters, when it was last verified, its
+   models in an expander, and Verify (checks the stored key again) and Remove. Only the owner sees a private
+   connection; everyone else sees shared connections only as models in the dropdown, marked "(shared)".
+3. **Add a provider**: a row of provider tiles. Picking one opens a form with the provider's description, a link
+   to its key page, and Name, Base URL (Ollama and Other only) and API key fields. Kiro, Ollama and Other take a
+   custom URL, so only admins get those tiles. Admins also get a **Share with everyone as a free model** toggle.
 
 The form's fields and its Verify button sit in one `st.form`, so Verify sends all three values together. (With
 separate inputs, each field commits on blur with its own rerun, and a Verify click right after typing the key
@@ -194,20 +196,23 @@ Browsers without `color-mix` get the plain rgba fallbacks, which read on both pa
 
 | Part | File |
 | --- | --- |
-| Entry point, navigation, sign-in gate | `src/athena/ui/app.py`, `src/athena/ui/sign_in.py` |
+| Entry point, navigation, session start (guest or Google) | `src/athena/ui/app.py`, `src/athena/ui/sign_in.py` |
+| Launcher: writes Streamlit's `[auth]` secrets from the Google settings | `src/athena/ui/launch.py` |
 | Pages | `src/athena/ui/views/home.py`, `src/athena/ui/views/run.py` |
 | Sidebar, conversation turns, settings dialog | `src/athena/ui/chat.py` |
 | API connections tab | `src/athena/ui/connections_ui.py` |
 | Agent map: who works now, ETA, SVG (no Streamlit) | `src/athena/ui/mindmap.py`, styles in `src/athena/ui/assets/mindmap.css` |
 | Agent map panel and its 2-second refresh | `src/athena/ui/mindmap_ui.py` |
 | Labels, history groups, conversation turns, time formatting (no Streamlit) | `src/athena/ui/format.py` |
-| Session (token, preferences, notifications), API client | `src/athena/ui/session.py`, `src/athena/ui/client.py` |
-| API used only by the console | `GET /config`, `PUT /me/preferences`, `GET /me` (with preferences), `GET /models`, `GET /providers`, the `/connections` endpoints, `max_steps` and `model_ref` on `POST /runs` |
+| Session (guest, Google or token session, preferences, notifications), API client | `src/athena/ui/session.py`, `src/athena/ui/client.py` |
+| API used only by the console | `POST /auth/guest`, `POST /auth/google`, `DELETE /auth/session`, `GET /config`, `PUT /me/preferences`, `GET /me` (with preferences and quota), `GET /models`, `GET /providers`, the `/connections` endpoints, `max_steps` and `model_ref` on `POST /runs` |
 
 ## Screenshots
 
 | Review | Completed run, dark theme |
 | --- | --- |
 | ![Review](screenshots/review.png) | ![Completed run in the dark theme](screenshots/completed-dark.png) |
-| **Settings** | **Sign-in** |
-| ![Settings](screenshots/settings.png) | ![Sign-in](screenshots/sign-in.png) |
+| **Settings** | |
+| ![Settings](screenshots/settings.png) | |
+
+Screenshots were taken before the guest access model: they show a reviewer's console, without the guest banner.

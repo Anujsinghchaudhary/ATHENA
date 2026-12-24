@@ -118,9 +118,13 @@ escalation id that is currently pending, and only once (`escalation_decisions.es
 | PostgreSQL `tool_executions` | Idempotency ledger for every tool call (`key = run_id:tool_call_id`) | Same transaction as the tool's side effect |
 | PostgreSQL `task_executions` | Celery task idempotency keys (`advance:<run_id>:<trigger>`) | Task start and end |
 | PostgreSQL `audit_log` | Append-only events: run lifecycle, every LLM call (normalized response, usage), tool results, approvals | As they happen |
-| PostgreSQL `tickets`, `notifications`, `api_tokens` | Side-effect targets and reviewer credentials (SHA-256 hashes) | Tool execution; CLI |
+| PostgreSQL `tickets`, `notifications`, `api_tokens` | Side-effect targets and CLI credentials (SHA-256 hashes) | Tool execution; CLI |
+| PostgreSQL `user_sessions` | Console sessions of guests and Google users: token hash, username, kind, email and whether Google verified it, expiry, revocation | `POST /auth/guest`, `POST /auth/google`, sign-out; deleted by the guest cleanup |
+| PostgreSQL `runs.created_by`, `runs.shared_model` | Who started the run (`guest:<id>`, `google:<sub>` or a CLI name); whether it ran on a shared model and counts against the daily limit | Run creation |
+| PostgreSQL `provider_connections.owner` | The person a connection belongs to; NULL means an admin shared it | Connection creation |
+| PostgreSQL `user_preferences` | Console preferences per username | Settings > Preferences |
 | ChromaDB `athena_knowledge` | Runbooks from `knowledge/*.md` | Worker start (upsert by file name, so restarts do not duplicate) |
-| ChromaDB `athena_memory` | One document per completed run: task, final answer, tools executed | `finalize` node, upsert with `id = run_id`, so a replayed `finalize` cannot duplicate it |
+| ChromaDB `athena_memory` | One document per completed run: task, final answer, tools executed; metadata `owner` is the run's creator | `finalize` node, upsert with `id = run_id`, so a replayed `finalize` cannot duplicate it |
 
 Rejected and failed runs are not written to long-term memory, so content a reviewer refused never becomes
 retrievable context for later runs.
@@ -177,3 +181,39 @@ OpenTelemetry spans exported over OTLP/HTTP to Jaeger. Every span carries `athen
 * `gen_ai.chat <model>`: one per LLM call, with `gen_ai.*` attributes (provider, model, tokens, finish
   reason, tool names).
 * `athena.tool.<name>`: one per tool execution, with idempotency key, replay flag and outcome.
+
+## 8. Access model
+
+**Identities.** Every caller has one username, used for `runs.created_by`, preferences and connection owners:
+CLI names from `create-token` (which refuses `:` so nobody can mint the other kinds), `guest:<uuid4 hex>` and
+`google:<sub>`. Admins are `reviewer` CLI tokens and Google sessions whose email Google verified and that is
+listed in `ATHENA_ADMIN_EMAILS` (case-insensitive, checked on every request).
+
+**Sessions.** `POST /auth/guest` issues a guest session; the console asks for one on a visitor's first page load,
+and a reload starts a new guest. `POST /auth/google` takes the Google ID token from Streamlit's `st.login()`,
+verifies it (RS256 only, Google's JWKS cached for its `max-age`, one refetch for an unknown key id at most once a
+minute, `iss` Google, `aud` the client id, `exp`/`iat` with 60 s leeway) and issues a Google session. Sessions are
+random tokens stored as SHA-256 hashes and last `ATHENA_SESSION_TTL_HOURS` (24). Streamlit keeps no refresh
+token, so after the ID token expired (about an hour) an ended session needs a new Google sign-in.
+
+**Visibility and decisions.** `GET /runs` lists the caller's runs; admins get everyone's unless `mine=true`.
+Opening or deciding a run is allowed for its creator and admins; everyone else gets 404, so the API does not
+reveal that a run exists. Connections: the owner sees and manages a private one; shared ones (owner NULL) appear
+to everyone only as models in `GET /models` and are managed by admins. Presets with an editable base URL (Kiro,
+Ollama, Other) are admin-only, because they make the server call addresses on its own network.
+
+**Memory.** Graph state carries the run's `owner`; `search_memory` filters Chroma on it and `finalize` stores
+it, so one user's past runs never reach another user's agents. Entries written before this existed have no owner
+and are no longer returned; runs checkpointed before it search unfiltered.
+
+**Daily limits.** Runs on shared models (server providers, shared connections) count: 5 a UTC day for guests,
+20 for Google users, none for CLI tokens; runs on a user's own key never count. `Repository.create_run` returns
+an idempotent repeat first, then takes a per-user `pg_advisory_xact_lock` and counts inside the insert
+transaction, so concurrent requests cannot both pass. Over the limit: 429 with `Retry-After` until 00:00 UTC.
+
+**Guest cleanup.** `athena.cleanup.purge_guests` runs hourly (Celery beat inside the worker) and on demand
+(`python -m athena.cli purge-guests`). A guest whose last session ended more than `ATHENA_GUEST_RETENTION_HOURS`
+(24) ago and who has no queued or running run loses everything: runs and their ledgers, decisions, audit events,
+tickets and notifications, LangGraph checkpoints, private connections, preferences, sessions and memory entries.
+The runs are locked and re-checked inside the delete transaction. Ended Google sessions are deleted too; Google
+users' data stays.
