@@ -1,0 +1,23 @@
+﻿{
+    "task_id":  "task-agent-mind-map",
+    "task_description":  "After the user submits a query, the run page shows an \u0027Agent map\u0027 button that opens a real-time mind map of the AI agents (task, Supervisor, Researcher, Operator, Tools, Human review, Finalize) where the working agent\u0027s name and current task glow, with an estimated time of completion.",
+    "status":  "completed",
+    "feature_order":  [
+                          "FEAT-001",
+                          "FEAT-002",
+                          "FEAT-003"
+                      ],
+    "worktree":  ".worktrees/agent-mind-map (branch feat/agent-mind-map, commits 0984da9 feat, 3eee8c5 docs, a76c167 fix on top of main 2d9072e)",
+    "verification":  {
+                         "build":  "pass",
+                         "tests":  "pass",
+                         "test_quality":  "pass",
+                         "summary":  "After review fixes (a76c167): ruff 15 pre-existing findings, none new; uv run pytest tests/unit 176 passed, 1 skipped; tests/integration/test_console.py 14 passed; 211 tests collected (matches README). Semantic review v1 NEEDS_CHANGES (Tools shown Done for unapproved actions, stale step_count, wording, refresh errors), fixed; v2 APPROVED (2026-12-24-040200-review.md)."
+                     },
+    "blocked_reason":  null,
+    "remaining_issues":  [
+                             "Non-blocking: after an invalid_turn with tool calls, the Tools node can keep reading Proposed (or Not run on completion) because _on_invalid_turn in src/athena/ui/mindmap.py:154-156 does not clear the proposed flag.",
+                             "Non-blocking: comment at tests/unit/test_mindmap.py:275 says 1 step left, assertion expects 2.",
+                             "Known limit: GET /runs/{id} returns the first 200 audit events, so the map stops advancing on runs past 200 events (documented in docs/ui.md)."
+                         ]
+}

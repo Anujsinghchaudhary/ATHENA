@@ -1,0 +1,19 @@
+{
+  "task_id": "task-gui-advanced-polish",
+  "task_description": "Improve the ATHENA Streamlit console GUI: keep the ChatGPT-like layout but make it more advanced and polished (visual hierarchy, raised composer, refined sidebar, animated conversation, elevated action cards and review bar, custom scrollbars, reduced-motion support), regenerate docs/screenshots, update README.md and docs/ui.md, run ruff + full pytest, and commit on main (no push).",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null,
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "Stack healthy, ui image rebuilt from final source. Ruff clean. Full suite after review fixes: 165 passed + 1 skipped (POSIX-only) = 166 collected; README says 166. New tests: test_history_label_colors_the_status_icon_and_keeps_the_task_safe and the ACTIVE_MARKER test (tests/unit/test_console_format.py), tests/unit/test_console_sign_in.py (sign-in error inside the card); each calls the changed code and fails if it is reverted. Screenshots home.png (light) and completed-dark.png (dark) inspected. Commits on main, not pushed: ac7ef10 feat: advanced ChatGPT-style console polish; 0b32560 fix: console contrast and review follow-ups."
+  },
+  "review": {
+    "iterations": 2,
+    "v1": "2026-12-24-042849-review.md NEEDS_CHANGES (6 issues, all fixed in 0b32560)",
+    "v2": "2026-12-24-044729-review.md APPROVED",
+    "remaining_non_blocking": "Without color-mix support (Chrome<111, Safari<16.2, Firefox<113) the fixed-hex fallbacks for the Working caption (#4c5bd4) and NEEDS REVIEW label (#b45309) are about 3.4:1 in dark theme; docs/ui.md 'Design system' claims 4.5:1 unconditionally. CSS relies on Streamlit-internal selectors (stMarkdownColoredText, button[kind=secondary]) pinned to streamlit==1.69.0 with no automated CSS test."
+  }
+}

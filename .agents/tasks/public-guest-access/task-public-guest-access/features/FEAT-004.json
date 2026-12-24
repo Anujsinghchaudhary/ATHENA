@@ -1,0 +1,28 @@
+﻿{
+    "id":  "FEAT-004",
+    "type":  "test",
+    "description":  "Prove the access model end to end and document it: new tests/integration/test_access.py (isolation between guests, requesters and admins; private vs shared connections; guest and signed-in daily limits; /auth/google 503 unconfigured and end to end with a fake JWKS; guest purge), the purposeful updates of test_escalation.py and test_connections_api.py, README/docs/.env.example for the new access model including how the owner configures Google OAuth and the shared free connection, the full suite on the athena-guest stack, and a read-only backup of the user\u0027s database before the merge step rebuilds their stack. Spec: plan.md items 15-19. Depends on FEAT-001, FEAT-002 and FEAT-003.",
+    "status":  "completed",
+    "steps":  [
+                  "plan.md item 15: tests/support/stack.py (start_guest, insert_session, encrypt_in_api moved from test_connections_api.py, Api for any token), new tests/support/fake_google.py (JWKS server on 127.0.0.1 + sign(claims)), new tests/integration/test_access.py with every case listed in item 15 (restore the api service with empty Google/admin env in a finally block after the end-to-end Google test; set the \u0027running\u0027 purge-test run to failed in finally).",
+                  "plan.md item 16: tests/integration/test_escalation.py test_requesters_cannot_decide -\u003e test_others_cannot_decide_a_run (404); tests/integration/test_connections_api.py test_only_reviewers_manage_connections -\u003e test_only_admins_share_connections_or_use_custom_urls. No other test changes.",
+                  "plan.md item 17: README.md, docs/design.md, docs/threat-model.md, docs/ui.md, .env.example as listed (access model, Google OAuth setup steps, sharing a free Groq/OpenRouter connection, limits, privacy, cleanup, the reload gap, removed ATHENA_CONSOLE_USERNAME, new pins, final test count).",
+                  "plan.md item 18: rebuild and run the full unit and integration suites on athena-guest; record both summaries in this file\u0027s findings; `docker compose down` (no -v) with the same env block.",
+                  "plan.md item 19: read-only pg_dump of the user\u0027s database to C:\\Users\\Anuj Chaudhary\\Desktop\\workspace\\ATHENA\\.scratch\\athena-pre-guest-access.dump; record the path in findings.",
+                  "Commit `test: access model integration tests` and `docs: public guest access, Google sign-in and shared free model`."
+              ],
+    "acceptance_criteria":  [
+                                "`uv run pytest tests/unit -q -p no:cacheprovider` passes.",
+                                "`uv run pytest tests/integration -q -p no:cacheprovider` passes against the athena-guest stack in replay mode, including tests/integration/test_access.py.",
+                                "README.md, docs/design.md, docs/threat-model.md, docs/ui.md and .env.example describe guests, Google sign-in (with the owner\u0027s setup steps), admins, daily limits, private keys, the shared free connection and guest cleanup; nothing still describes the automatic owner sign-in.",
+                                "The athena-guest project is down (volumes kept); the user\u0027s athena project is still running; the dump file exists and is non-empty."
+                            ],
+    "verification":  [
+                         "uv run pytest tests/unit -q -p no:cacheprovider",
+                         "$env:COMPOSE_PROJECT_NAME=\u0027athena-guest\u0027; $env:ATHENA_API_PORT=\u002718000\u0027; $env:ATHENA_UI_PORT=\u002718501\u0027; $env:ATHENA_PG_PORT=\u002715432\u0027; $env:ATHENA_JAEGER_PORT=\u002726686\u0027; docker compose up -d --build --wait",
+                         "$env:COMPOSE_PROJECT_NAME=\u0027athena-guest\u0027; $env:ATHENA_API_PORT=\u002718000\u0027; $env:ATHENA_UI_PORT=\u002718501\u0027; $env:ATHENA_PG_PORT=\u002715432\u0027; $env:ATHENA_JAEGER_PORT=\u002726686\u0027; uv run pytest tests/integration -q -p no:cacheprovider",
+                         "docker compose ls"
+                     ],
+    "blocked_reason":  null,
+    "findings":  ""
+}

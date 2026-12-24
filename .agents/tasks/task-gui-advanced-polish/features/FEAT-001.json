@@ -1,0 +1,26 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Baseline verification: confirm the Compose stack is healthy, lint is clean, and the full pytest suite passes before any GUI changes. Record the exact baseline test count (briefing expects 163) in this feature's findings so later features and the README update can compare.",
+  "status": "completed",
+  "steps": [
+    "Run `docker compose ps` and confirm all 7 services (api, worker, ui, postgres, redis, chromadb, jaeger) are Up (healthy).",
+    "Run lint: `uvx ruff@latest check src tests --select E,F,W,B,UP,I --ignore E501 --target-version py314` (no --fix needed for baseline; report any findings).",
+    "Run the full suite: `$env:PYTHONIOENCODING='utf-8'; uv run pytest -p no:cacheprovider -q --timeout 300` and record the passed/failed count.",
+    "Confirm the console loads: `curl -s -o NUL -w '%{http_code}' http://127.0.0.1:8501/_stcore/health` returns 200 (or use Invoke-WebRequest).",
+    "Verify the screenshot fixtures still exist: GET http://127.0.0.1:8000/runs with the bearer token from .scratch/conn-token.txt and check whether the run ids in .scratch/shot-args.txt (a review-run id and a completed-run id) are still present and in the expected states. Record the result in findings; do not create new runs (FEAT-003 handles that if needed)."
+  ],
+  "acceptance_criteria": [
+    "All Compose services are healthy.",
+    "Ruff reports no errors.",
+    "Full pytest suite passes with the count recorded in findings (expected 163).",
+    "Console health endpoint returns 200."
+  ],
+  "verification": [
+    "docker compose ps shows all services Up (healthy)",
+    "uvx ruff@latest check src tests --select E,F,W,B,UP,I --ignore E501 --target-version py314 exits 0",
+    "$env:PYTHONIOENCODING='utf-8'; uv run pytest -p no:cacheprovider -q --timeout 300 exits 0"
+  ],
+  "blocked_reason": null,
+  "findings": "Baseline verified on main (commit 2d9072e), no code changes made. 1) docker compose ps: all 7 services Up (healthy) - api, worker, ui, postgres, redis, chromadb, jaeger. 2) Ruff (uvx ruff@latest check src tests --select E,F,W,B,UP,I --ignore E501 --target-version py314): 'All checks passed!', exit 0. 3) Full pytest suite: 162 passed, 1 skipped, 1 warning in ~310s (exit 0). The skip is tests/unit/test_console_token.py::68 'POSIX file modes' (expected on Windows). So the suite collects 163 tests total; the exact pass count is 162. README.md says '157 tests' and must be updated to match (FEAT-003). One benign PytestUnhandledThreadExceptionWarning (cp1252 decode in a subprocess reader thread) from tests/integration/test_crash_resume.py; pre-existing, does not fail the suite. 4) Console health: GET http://127.0.0.1:8501/_stcore/health returns 200 'ok'. 5) Screenshot fixture runs verified via token in .scratch/shot-args.txt: review-run b335e6b8-76e5-4088-865d-83b9c5122eb5 is status=awaiting_approval with a pending escalation (usable for the review-bar screenshot); completed-run adec48dc-ede1-40cc-b114-54bb8772d61e is status=completed with 1 decision. NOTE: GET /runs defaults to limit=100 (max 500) and these older runs fell outside the first page, so they were verified via GET /runs/{id} instead of the list endpoint. No new runs were created."
+}

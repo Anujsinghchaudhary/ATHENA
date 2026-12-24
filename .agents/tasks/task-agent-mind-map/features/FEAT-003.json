@@ -1,0 +1,23 @@
+{
+  "id": "FEAT-003",
+  "type": "docs",
+  "description": "Document the agent mind map in docs/ui.md and README.md so they match the new run page, and update the test count in README.",
+  "status": "completed",
+  "steps": [
+    "docs/ui.md: in the Layout table's Run row mention the Agent map button; add a short 'Agent map' section describing the nodes, the glowing active node with agent name and current task, how the estimate is computed (average seconds per LLM call over working time, review wait excluded, times the expected remaining calls based on the 7-call recorded scenario, capped by the step budget; it is an estimate), the refresh interval, and that untrusted text is escaped; embed docs/screenshots/agent-map.png if FEAT-002 produced it; add src/athena/ui/mindmap.py and src/athena/ui/mindmap_ui.py to the Implementation table.",
+    "README.md: in 'The console' bullet list, add the Agent map to the 'A run' bullet; update the total test count in the 'Running the checks' table ('(157 tests)') to the actual count from `uv run pytest --collect-only -q`; mention the agent map in the Console check row.",
+    "Run `uvx ruff@0.17.8 check --exclude .worktrees` and `uv run pytest tests/unit` to confirm nothing else changed.",
+    "Commit on feat/agent-mind-map with message `docs: describe the live agent map`."
+  ],
+  "acceptance_criteria": [
+    "docs/ui.md describes the Agent map button, glowing active node, ETA method and lists the new files",
+    "README.md mentions the Agent map and its test count matches `uv run pytest --collect-only -q`"
+  ],
+  "verification": [
+    "uv run pytest --collect-only -q (count matches README)",
+    "uvx ruff@0.17.8 check --exclude .worktrees",
+    "uv run pytest tests/unit"
+  ],
+  "blocked_reason": null,
+  "findings": "COMMIT 3eee8c5 on feat/agent-mind-map (worktree .worktrees/agent-mind-map), README.md and docs/ui.md only, 61 insertions, 5 deletions. docs/ui.md: Layout Run row mentions the Agent map button with a link to the new section; new '## Agent map' section after the conversation table embeds screenshots/agent-map.png and covers the button (key agent-map, 'Hide agent map', closed by default), the node layout, a table of what each node shows as its task, the glow (pulsing halo and label, moving dash, orange for review, reduced-motion), the plain-text status line, the ETA method (8 s default pace, 7 typical calls, review wait excluded, capped by the approval window, minus time since last event up to one call, at least 1 s) and its labels, the 2 s fragment refresh, and why the SVG is escaped, script-free and shown with st.image with embedded mindmap.css. Implementation table gained rows for mindmap.py (+ assets/mindmap.css) and mindmap_ui.py. Every claim was checked against mindmap.py and mindmap_ui.py. README.md: 'A run' bullet describes the Agent map with a link to docs/ui.md#agent-map; Console check row mentions the agent map; repository layout lists mindmap.py + mindmap_ui.py; test count changed from 157 to 198. NOTE: `uv run pytest --collect-only -q` reports 198 tests, 6 more than the expected 157 + 35 = 192, so the old README figure of 157 was already stale before this branch; the README now states the measured 198. VERIFICATION: ruff still 15 pre-existing findings; uv run pytest tests/unit: 163 passed, 1 skipped. Integration tests not rerun (docs-only change)."
+}

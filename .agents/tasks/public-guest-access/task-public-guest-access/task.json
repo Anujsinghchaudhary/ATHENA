@@ -1,0 +1,12 @@
+﻿{
+    "task_id":  "task-public-guest-access",
+    "task_description":  "Make the ATHENA console a public ChatGPT-style site: visitors use it at once as guests (no token), may sign in with Google (Streamlit st.login; the console exchanges the Google ID token, which the API verifies against Google\u0027s JWKS, for an ATHENA session), get shared models within daily limits (5/day guests, 20/day Google users; own-key runs not counted), may add private API keys, and see only their own runs, keys and memory; admins (verified emails in ATHENA_ADMIN_EMAILS, CLI reviewer tokens) see all runs and manage shared connections. The automatic \u0027owner\u0027 console sign-in is retired. Full spec, open-point decisions and Digest: C:\\Users\\Anuj Chaudhary\\Desktop\\workspace\\ATHENA\\.agents\\tasks\\public-guest-access\\plan.md",
+    "status":  "completed",
+    "feature_order":  [
+                          "FEAT-001",
+                          "FEAT-002",
+                          "FEAT-003",
+                          "FEAT-004"
+                      ],
+    "blocked_reason":  null
+}

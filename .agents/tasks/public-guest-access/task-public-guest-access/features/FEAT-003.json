@@ -1,0 +1,28 @@
+﻿{
+    "id":  "FEAT-003",
+    "type":  "feat",
+    "description":  "Console and deployment: guests land on the home page with no token prompt and a banner; Google sign-in through st.login() when the console\u0027s [auth] secrets are complete (buttons hidden otherwise), exchanging st.user.tokens[\u0027id\u0027] at POST /auth/google, with an \u0027expired\u0027 card offering re-login or continuing as guest; the pasted access-token form moves into the account menu (same widget keys); approve/reject for the run\u0027s creator or admins; quota caption and 429 messages; private API keys for everyone and a Share toggle for admins; a launcher that writes ~/.streamlit/secrets.toml from env; Compose wiring for Google, admins and limits; console integration tests. Spec: plan.md decisions 1, 4, 13, 14 and items 10-14. Depends on FEAT-001 (API endpoints) and FEAT-002 (worker -B compose change is already in place).",
+    "status":  "completed",
+    "steps":  [
+                  "plan.md item 10: src/athena/ui/client.py (optional token, start_guest, sign_in_google, end_session, runs(mine=), create_connection(shared=)) and src/athena/ui/session.py (remove automatic sign-in and the console_token import; GOOGLE_EXPIRED, google_configured, google_logged_in, start, sign_in, kind, is_guest, is_admin, can_decide, quota, refresh_user, sign_out with end_session and st.logout for Google; handle_api_error for 401/403/429).",
+                  "plan.md item 11: src/athena/ui/sign_in.py (render_unavailable kept; render_google_expired, google_button, token_form with keys sign_in_token/sign-in, guest_banner; remove render and TOKEN_COMMAND) and the gate in src/athena/ui/app.py.",
+                  "plan.md item 12: src/athena/ui/chat.py (history_scope for admins, account menu per kind with keys account-google-sign-in and sign-out, Account tab), src/athena/ui/views/home.py (notice, guest banner, quota caption, waiting button for everyone, refresh_user after a run, 429 message), src/athena/ui/views/run.py (can_decide, \u0027You\u0027), src/athena/ui/connections_ui.py (everyone adds, admin_only tiles for admins, conn_shared toggle, two sections), src/athena/ui/format.py model_label \u0027 (shared)\u0027 suffix; keep tests/unit/test_console_format.py passing (add a case for the suffix).",
+                  "plan.md item 13: new src/athena/ui/launch.py + tests/unit/test_ui_launch.py; docker-compose.yml (x-athena-env Google/admin/limit vars, migrate drops ATHENA_CONSOLE_USERNAME and keeps athenaconsole only for retirement, ui drops athenaconsole and ATHENA_CONSOLE_TOKEN_FILE, adds the four Google/auth vars and runs `python -m athena.ui.launch src/athena/ui/app.py ...flags`); .gitignore and .dockerignore add .streamlit/secrets.toml. All ports stay on 127.0.0.1.",
+                  "plan.md item 14: new tests/support/console.py (open_console); use it in tests/integration/test_console.py, tests/integration/test_escalation.py (decide_in_ui) and tests/integration/test_connections_api.py (console test); rewrite test_sign_in_rejects_a_bad_token_and_signs_out and replace test_requesters_see_runs_but_cannot_decide with test_users_see_and_decide_only_their_own_runs; add test_guest_starts_and_approves_their_own_run and test_google_button_is_hidden_until_oauth_is_configured.",
+                  "Start the second stack (context.json verification_instructions step 3) and run the console tests; then commit `feat: guest-first console with optional Google sign-in`."
+              ],
+    "acceptance_criteria":  [
+                                "`uv run pytest tests/unit -q -p no:cacheprovider` passes, including tests/unit/test_ui_launch.py.",
+                                "`docker compose config --quiet` exits 0; every published port in docker-compose.yml is bound to 127.0.0.1.",
+                                "The athena-guest stack starts healthy with `docker compose up -d --build --wait`.",
+                                "`uv run pytest tests/integration/test_console.py` passes against athena-guest, including the guest flow (no token prompt, the guest starts and approves its own run) and the hidden Google button."
+                            ],
+    "verification":  [
+                         "uv run pytest tests/unit -q -p no:cacheprovider",
+                         "docker compose config --quiet",
+                         "$env:COMPOSE_PROJECT_NAME=\u0027athena-guest\u0027; $env:ATHENA_API_PORT=\u002718000\u0027; $env:ATHENA_UI_PORT=\u002718501\u0027; $env:ATHENA_PG_PORT=\u002715432\u0027; $env:ATHENA_JAEGER_PORT=\u002726686\u0027; docker compose up -d --build --wait",
+                         "$env:COMPOSE_PROJECT_NAME=\u0027athena-guest\u0027; $env:ATHENA_API_PORT=\u002718000\u0027; $env:ATHENA_UI_PORT=\u002718501\u0027; $env:ATHENA_PG_PORT=\u002715432\u0027; $env:ATHENA_JAEGER_PORT=\u002726686\u0027; uv run pytest tests/integration/test_console.py -q -p no:cacheprovider"
+                     ],
+    "blocked_reason":  null,
+    "findings":  ""
+}

@@ -1,0 +1,23 @@
+﻿{
+    "id":  "FEAT-002",
+    "type":  "feat",
+    "description":  "Worker side: scope long-term memory (search_memory) to the run\u0027s creator so one user\u0027s run summaries never reach another user\u0027s agents, and purge guest data (runs and all dependent rows, LangGraph checkpoints, private connections, preferences, sessions, Chroma memory) hourly via an embedded Celery beat task and on demand via `python -m athena.cli purge-guests`. Spec: plan.md decisions 5 and 12, items 7-9. Depends on FEAT-001 (user_sessions table, provider_connections.owner, guest_retention_hours). Independent of FEAT-003.",
+    "status":  "completed",
+    "steps":  [
+                  "plan.md item 7: owner in src/athena/graph/state.py (AthenaState.owner, initial_state(owner=None)), src/athena/runner.py (owner=run[\u0027created_by\u0027]), src/athena/tools/base.py (ToolContext.owner last field with default None; SearchBackend.search_memory(query, owner=None)), src/athena/tools/executor.py (execute(..., owner=None) into both executors\u0027 ToolContext), src/athena/tools/definitions.py (SearchMemory passes owner), src/athena/graph/nodes.py (tools passes owner=state.get(\u0027owner\u0027); finalize adds owner to Chroma metadata only when set), src/athena/memory.py (where={\u0027owner\u0027: owner}; forget_runs(ids)). tests/support/scenario.py FakeSearch.search_memory(query, owner=None) records the owner. Add the owner test to tests/unit/test_state_machine.py and new tests/unit/test_memory.py with a fake collection injected into ChromaMemory._collections.",
+                  "plan.md items 8-9: new src/athena/cleanup.py (PurgeResult, ACTIVE_STATUSES, retention_cutoff, purge_guests: checkpoints via PostgresSaver(pool).delete_thread, then one transaction deleting audit_log, escalation_decisions, tool_executions, task_executions, tickets, notifications, runs, guest-owned provider_connections, user_preferences, user_sessions; then memory.forget_runs; also drop google session rows expired longer than the retention; log counts only). src/athena/queue.py PURGE_GUESTS; src/athena/worker.py purge task + beat_schedule hourly; src/athena/cli.py purge-guests command; docker-compose.yml worker command adds \"-B\", \"--schedule=/tmp/celerybeat-schedule\". New tests/unit/test_cleanup.py for the pure helpers.",
+                  "Run the verification commands, then commit `feat: per-user memory and guest data cleanup`."
+              ],
+    "acceptance_criteria":  [
+                                "`uv run pytest tests/unit -q -p no:cacheprovider` passes, including test_provider_parity.py, the new owner test in test_state_machine.py, tests/unit/test_memory.py and tests/unit/test_cleanup.py.",
+                                "`docker compose config --quiet` exits 0 with the worker command containing -B and --schedule=/tmp/celerybeat-schedule.",
+                                "`uv run python -m compileall -q src/athena` exits 0."
+                            ],
+    "verification":  [
+                         "uv run pytest tests/unit -q -p no:cacheprovider",
+                         "uv run python -m compileall -q src/athena",
+                         "docker compose config --quiet"
+                     ],
+    "blocked_reason":  null,
+    "findings":  ""
+}

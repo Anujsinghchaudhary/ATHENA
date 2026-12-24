@@ -1,0 +1,27 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Environment setup and green baseline: create branch feat/agent-mind-map from main, sync dependencies, run lint and the unit and console test suites against the already running Compose stack.",
+  "status": "completed",
+  "steps": [
+    "In the repo root run `git switch -c feat/agent-mind-map` (from main; main is 1 commit ahead of origin/main, that is expected). Do not touch the existing feat/public-guest-access branch or .worktrees/.",
+    "Run `uv sync`.",
+    "Run `uv run ruff check` and record the result.",
+    "Run `uv run pytest tests/unit` and record the pass count.",
+    "Confirm the stack is up with `docker compose ps` (start it with `docker compose up -d --build --wait` if not), then run `uv run pytest tests/integration/test_console.py` and record the result.",
+    "Write any pre-existing failures into this feature's findings so later features do not chase them."
+  ],
+  "acceptance_criteria": [
+    "Branch feat/agent-mind-map is checked out in the main worktree",
+    "`uv run ruff check` and `uv run pytest tests/unit` results are recorded in findings",
+    "`uv run pytest tests/integration/test_console.py` result is recorded in findings"
+  ],
+  "verification": [
+    "git branch --show-current prints feat/agent-mind-map",
+    "uv run ruff check",
+    "uv run pytest tests/unit",
+    "uv run pytest tests/integration/test_console.py"
+  ],
+  "blocked_reason": null,
+  "findings": "Branch feat/agent-mind-map created from main (2d9072e) and checked out in the main worktree; feat/public-guest-access and .worktrees/ untouched. `uv sync`: OK (122 packages, nothing to install). LINT: ruff is NOT a project dependency (no ruff in pyproject dev group, no [tool.ruff] config), so `uv run ruff check` fails with 'Failed to spawn: ruff, program not found'. Used `uvx ruff@0.17.8 check --exclude .worktrees` instead (0.17.8 matches .ruff_cache; default rule set of that version). Baseline on main: 15 PRE-EXISTING findings, all in files not created by this task: src/athena/api.py:390,458 RUF100; src/athena/ui/client.py:48 PYI034; src/athena/ui/connections_ui.py:153 SIM102; src/athena/ui/format.py:103 PLR1730; src/athena/ui/views/home.py:104 SIM102; src/athena/worker.py:106,136 RUF100; tests/support/fake_provider.py:34 PYI034, :63,:73 RUF100; tests/support/stack.py:49 PLW1510; tests/unit/test_pins.py:31,32 FURB167; tests/unit/test_tools_and_safety.py:162 RUF100. Without --exclude .worktrees the count is 30 (the worktree copy duplicates them). Later features: run `uvx ruff@0.17.8 check --exclude .worktrees` and make sure the count stays 15 (no new findings in new/changed code); do not chase these. UNIT: `uv run pytest tests/unit` -> 129 passed, 1 skipped (tests/unit/test_console_token.py:68 POSIX file modes, expected on Windows) in 7.9s. INTEGRATION: docker compose ps showed api, worker, ui, postgres, redis, chromadb, jaeger all Up (healthy); `uv run pytest tests/integration/test_console.py` -> 13 passed in 40.6s. WARNING: after the test runs, `git status` showed uncommitted modifications I did NOT make, written around 03:13 local time while this feature was running: .streamlit/config.toml (baseRadius), src/athena/ui/assets/chat.css (+264 lines), src/athena/ui/chat.py (keyed sidebar-review container), src/athena/ui/sign_in.py, src/athena/ui/views/home.py (key=home-suggest), src/athena/ui/views/run.py (run-pulse container). Another process (possibly the task-gui-advanced-polish work or the user) is editing this worktree concurrently. I left them untouched and did not commit anything. Later features must not commit or revert these files without the orchestrator deciding who owns them; run.py and home.py are likely touch points for the mind map. ORCHESTRATOR RESOLUTION: those edits belong to the concurrent task-gui-advanced-polish run, which commits on main in the main worktree. The main worktree was switched back to main (their edits carried over untouched), and this task now works in a separate git worktree: .worktrees/agent-mind-map on branch feat/agent-mind-map (base 2d9072e)."
+}
