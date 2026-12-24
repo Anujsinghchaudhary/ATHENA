@@ -309,6 +309,12 @@ def decision_message(turn: dict[str, Any], prefs: UserPreferences) -> None:
         st.text(f"{reviewer}: {data['comment']}" if data.get("comment") else reviewer)
 
 
+def answer_message(text: str) -> None:
+    """An earlier final answer in a conversation that continued after it."""
+    with st.chat_message("assistant", avatar=AGENT_AVATAR):
+        st.text(text)
+
+
 def final_message(detail: dict[str, Any]) -> None:
     with st.chat_message("assistant", avatar=AGENT_AVATAR):
         if detail["status"] == "completed":

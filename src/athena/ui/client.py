@@ -128,6 +128,9 @@ class AthenaApi:
     def delete_connection(self, connection_id: str) -> None:
         self._request("DELETE", f"/connections/{connection_id}")
 
+    def reply(self, run_id: str, message: str) -> dict[str, Any]:
+        return self._request("POST", f"/runs/{run_id}/messages", json={"message": message})
+
     def decide(self, run_id: str, escalation_id: str, decision: str, comment: str) -> dict[str, Any]:
         return self._request(
             "POST",

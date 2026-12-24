@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 from athena.samples import SAMPLE_TASK
 from tests.support import stack
 from tests.support.fake_google import CLIENT_ID, FakeGoogle
-from tests.support.fake_provider import API_KEY, MODELS, FakeProvider
+from tests.support.fake_provider import API_KEY, MODELS, REPLY_PREFIX, FakeProvider
 from tests.support.scenario import FINAL_ANSWER
 
 
@@ -266,3 +266,44 @@ def test_limited_users_cannot_extend_a_shared_model_run(api, db):
         assert stack.Api(api.token).run(run_id)["status"] == "awaiting_approval"  # nothing was recorded
     finally:
         db.execute("UPDATE runs SET status = 'failed', error = 'test cleanup' WHERE id = %s", (run_id,))
+
+
+def test_a_reply_continues_a_finished_run(api, provider, db):
+    visitor = guest()
+    connection_id = insert_connection(db, username(visitor), provider.base_url)
+    created = visitor.client.post("/runs", json={"task": SAMPLE_TASK,
+                                                 "model_ref": f"connection:{connection_id}/fake-llm-1"})
+    run_id = created.json()["id"]
+    paused = visitor.wait_for(run_id, {"awaiting_approval", "failed"})
+    assert visitor.decide(run_id, paused["pending_escalation"]["id"], "approve").status_code == 202
+    assert visitor.wait_for(run_id, {"completed", "failed"})["final_answer"] == FINAL_ANSWER
+
+    assert guest().client.post(f"/runs/{run_id}/messages", json={"message": "hi"}).status_code == 404
+    assert api.client.post(f"/runs/{run_id}/messages", json={"message": "hi"}).status_code == 403  # admin, not owner
+    assert visitor.client.post(f"/runs/{run_id}/messages", json={"message": ""}).status_code == 422
+
+    sent = visitor.client.post(f"/runs/{run_id}/messages", json={"message": "Who owns the ticket?"})
+    assert sent.status_code == 202, sent.text
+    assert visitor.client.post(f"/runs/{run_id}/messages", json={"message": "again"}).status_code == 409
+    done = visitor.wait_for(run_id, {"completed", "failed"})
+    assert done["status"] == "completed", done.get("error")
+    assert done["final_answer"] == f"{REPLY_PREFIX}Who owns the ticket?"
+    events = [e["event"] for e in done["events"]]
+    assert events.count("run_completed") >= 2 and "follow_up_added" in events and "follow_up_started" in events
+    assert stack.count_rows(db, "tickets", run_id) == 1  # the earlier actions did not run again
+    applied = db.execute("SELECT applied_at FROM run_messages WHERE run_id = %s", (run_id,)).fetchone()
+    assert applied["applied_at"] is not None
+
+
+def test_replies_on_shared_models_count_against_the_daily_limit(db):
+    visitor = guest()
+    user = username(visitor)
+    for _ in range(4):
+        insert_run(db, user, "failed", shared_model=True)
+    finished = insert_run(db, user, "completed", shared_model=True)
+    assert visitor.client.get("/me").json()["quota"]["remaining"] == 0
+    over = visitor.client.post(f"/runs/{finished}/messages", json={"message": "one more"})
+    assert over.status_code == 429 and "Retry-After" in over.headers
+    db.execute("DELETE FROM runs WHERE created_by = %s AND status = 'failed' AND id <> %s", (user, finished))
+    assert visitor.client.post(f"/runs/{finished}/messages", json={"message": "one more"}).status_code == 202
+    assert visitor.client.get("/me").json()["quota"]["used"] == 2  # the run and its reply

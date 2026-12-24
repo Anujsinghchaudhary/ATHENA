@@ -237,3 +237,44 @@ def test_memory_searches_and_summaries_are_scoped_to_the_run_owner(owner):
         assert metadata["owner"] == owner
     else:
         assert "owner" not in metadata  # Chroma metadata values cannot be None
+
+
+def test_a_reply_continues_the_finished_conversation():
+    script = {
+        "supervisor": [
+            tool_turn(call("finish", answer="Hi! What incident should I look into?")),
+            tool_turn(call("delegate", agent="researcher", instructions="Find the checkout runbook.")),
+            tool_turn(call("finish", answer="RB-PAY-007 covers it.")),
+        ],
+        "researcher": [text_turn("RB-PAY-007 covers checkout payment timeouts.")],
+    }
+    harness = GraphHarness(script)
+    first = harness.start(task="hi")
+    assert (first["status"], first["final_answer"]) == ("completed", "Hi! What incident should I look into?")
+
+    final = harness.follow_up("EU checkout payment timeouts", followup_id="f1")
+    assert (final["status"], final["final_answer"], final["followup_id"]) == ("completed", "RB-PAY-007 covers it.", "f1")
+    # The supervisor saw its first answer acknowledged, then the reply, as one conversation.
+    request = harness.provider.requests[1]
+    roles = [(m.role, m.tool_name) for m in request.messages]
+    assert roles == [("user", None), ("assistant", None), ("tool", "finish"), ("user", None)]
+    assert request.messages[-1].content == "EU checkout payment timeouts"
+    assert final["step_count"] == 4 and final["step_budget"] == 1 + harness.max_steps
+
+
+def test_a_reply_after_a_rejection_answers_the_stopped_delegation():
+    from athena.graph.state import STEP_STOPPED, follow_up_input
+
+    values = {
+        "supervisor_messages": [
+            {"role": "user", "content": "t"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "name": "delegate", "arguments": {}}]},
+        ],
+        "step_count": 5, "max_steps": 12,
+    }
+    update = follow_up_input(values, followup_id="f2", message="try again")
+    tail = update["supervisor_messages"][-2:]
+    assert tail[0] == {"role": "tool", "content": STEP_STOPPED, "tool_calls": [], "tool_call_id": "c1",
+                       "tool_name": "delegate", "is_error": False}
+    assert tail[1]["content"] == "try again"
+    assert (update["status"], update["step_budget"], update["escalation"]) == ("running", 17, None)

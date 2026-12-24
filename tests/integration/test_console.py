@@ -155,6 +155,31 @@ def test_agent_map_shows_who_works_and_when_the_run_should_finish(fresh_reviewer
         assert reviewer.decide(run_id, escalation["id"], "reject", "test cleanup").status_code == 202
 
 
+def test_the_requester_can_reply_when_a_run_finishes(fresh_reviewer, api):
+    _, token = fresh_reviewer
+    reviewer = stack.Api(token)
+    run_id = reviewer.create_run(SAMPLE_TASK)
+    escalation = reviewer.wait_for(run_id, {"awaiting_approval"})["pending_escalation"]
+    assert not any(c.key == "reply" for c in console(token).get("chat_input"))  # home page: the composer only
+    at = console(token)
+    at.button(key=f"hist-{run_id}").click().run()
+    assert not [c for c in at.get("chat_input") if c.key == "reply"]  # paused: no reply yet
+    assert reviewer.decide(run_id, escalation["id"], "approve").status_code == 202
+    reviewer.wait_for(run_id, {"completed"})
+    at.button(key="refresh").click().run()
+    at.chat_input(key="reply").set_value("Thanks. Who owns the ticket?").run()
+    assert not at.exception, at.exception
+    assert any(t.value == "Thanks. Who owns the ticket?" for t in at.text)  # shown as your message
+    detail = reviewer.run(run_id)
+    assert "follow_up_added" in [e["event"] for e in detail["events"]]
+    reviewer.wait_for(run_id, {"completed", "failed"})  # replay has no recording for the reply: it fails
+
+    other = console(api.token)  # an admin sees the run but cannot reply in someone else's conversation
+    other.query_params["id"] = run_id
+    other.switch_page("views/run.py").run()
+    assert not [c for c in other.get("chat_input") if c.key == "reply"]
+
+
 def test_suggestion_starts_the_recorded_task(fresh_reviewer):
     _, token = fresh_reviewer
     at = console(token)

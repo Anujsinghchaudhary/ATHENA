@@ -12,10 +12,11 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tests.support.scenario import AGENT_TAGS, STEPS
+from tests.support.scenario import AGENT_TAGS, STEPS, Step
 
 API_KEY = "fake-provider-key-0123456789"
 MODELS = ["fake-llm-1", "fake-llm-2"]
+REPLY_PREFIX = "Reply received: "
 
 
 class FakeProvider:
@@ -90,7 +91,10 @@ def completion(body: dict[str, Any]) -> dict[str, Any]:
     messages = body["messages"]
     agent = AGENT_TAGS[messages[0]["content"].strip().splitlines()[0]]
     done = sum(len(m.get("tool_calls") or []) for m in messages if m["role"] == "assistant")
-    step = STEPS[(agent, done)]
+    if agent == "supervisor" and done and messages[-1]["role"] == "user":  # a reply to the finished run
+        step = Step("supervisor", calls=[("finish", {"answer": f"{REPLY_PREFIX}{messages[-1]['content']}"})])
+    else:
+        step = STEPS[(agent, done)]
     message: dict[str, Any] = {"role": "assistant", "content": step.text or None}
     if step.calls:
         message["tool_calls"] = [

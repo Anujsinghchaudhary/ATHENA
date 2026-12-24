@@ -168,3 +168,22 @@ def test_model_label_marks_shared_connections_only():
     assert fmt.model_label(own) == "Groq · llama-4"
     assert fmt.model_label(shared) == "Groq · llama-4 (shared)"
     assert fmt.model_label(server) == "OpenAI · gpt (default)"
+
+
+def test_conversation_keeps_answers_and_replies_in_order():
+    events = [{"event": e, "actor": a, "data": d} for e, a, d in [
+        ("run_started", "system:worker", {}),
+        ("llm_call", "llm:openai", {"agent": "supervisor", "tool_calls": [{"name": "finish"}]}),
+        ("run_completed", "system:worker", {"final_answer": "Hi! What should I look into?"}),
+        ("run_completed", "system:worker", {"final_answer": "Hi! What should I look into?"}),  # a re-sync
+        ("follow_up_added", "user:guest:abc", {"reply_id": 7, "message": "EU checkout timeouts"}),
+        ("follow_up_started", "system:worker", {"reply_id": 7}),
+        ("llm_call", "llm:openai", {"agent": "supervisor", "tool_calls": [{"name": "finish"}]}),
+        ("run_completed", "system:worker", {"final_answer": "RB-PAY-007 covers it."}),
+    ]]
+    turns = fmt.conversation(events)
+    assert [(t["role"], t.get("kind")) for t in turns] == [("assistant", None), ("user", "reply"), ("assistant", None)]
+    assert turns[0]["answer"] == "Hi! What should I look into?"
+    assert turns[1]["data"]["message"] == "EU checkout timeouts" and turns[1]["actor"] == "user:guest:abc"
+    assert turns[2]["answer"] == "RB-PAY-007 covers it."
+    assert fmt.steps_label(turns[2]["events"], working=False) == "Worked through 1 step"
