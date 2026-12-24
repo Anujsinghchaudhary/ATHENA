@@ -174,8 +174,21 @@ SCHEMA: list[str] = [
     # Runs on shared models (server providers, shared connections) count against the daily limits.
     "ALTER TABLE runs ADD COLUMN IF NOT EXISTS shared_model boolean NOT NULL DEFAULT false",
     "CREATE INDEX IF NOT EXISTS runs_created_by_idx ON runs (created_by, created_at DESC)",
-    # A connection's owner may use it alone; NULL means an admin shared it with everyone.
-    "ALTER TABLE provider_connections ADD COLUMN IF NOT EXISTS owner text",
+    # A connection's owner may use it alone; NULL means an admin shared it with everyone. Connections saved before
+    # owners existed become private to whoever added them (done together with adding the column, so only once):
+    # sharing with anonymous visitors is an admin's explicit choice, never a side effect of an upgrade.
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = current_schema() AND table_name = 'provider_connections'
+                         AND column_name = 'owner') THEN
+            ALTER TABLE provider_connections ADD COLUMN owner text;
+            UPDATE provider_connections SET owner = created_by;
+        END IF;
+    END
+    $$
+    """,
     # The model list shows connections by name, so one person's two connections need different names.
     "DROP INDEX IF EXISTS provider_connections_name_key",
     ("CREATE UNIQUE INDEX IF NOT EXISTS provider_connections_owner_name_key "

@@ -121,7 +121,7 @@ escalation id that is currently pending, and only once (`escalation_decisions.es
 | PostgreSQL `tickets`, `notifications`, `api_tokens` | Side-effect targets and CLI credentials (SHA-256 hashes) | Tool execution; CLI |
 | PostgreSQL `user_sessions` | Console sessions of guests and Google users: token hash, username, kind, email and whether Google verified it, expiry, revocation | `POST /auth/guest`, `POST /auth/google`, sign-out; deleted by the guest cleanup |
 | PostgreSQL `runs.created_by`, `runs.shared_model` | Who started the run (`guest:<id>`, `google:<sub>` or a CLI name); whether it ran on a shared model and counts against the daily limit | Run creation |
-| PostgreSQL `provider_connections.owner` | The person a connection belongs to; NULL means an admin shared it | Connection creation |
+| PostgreSQL `provider_connections.owner` | The person a connection belongs to; NULL means an admin shared it. Connections from before the column existed got their `created_by` (private) | Connection creation |
 | PostgreSQL `user_preferences` | Console preferences per username | Settings > Preferences |
 | ChromaDB `athena_knowledge` | Runbooks from `knowledge/*.md` | Worker start (upsert by file name, so restarts do not duplicate) |
 | ChromaDB `athena_memory` | One document per completed run: task, final answer, tools executed; metadata `owner` is the run's creator | `finalize` node, upsert with `id = run_id`, so a replayed `finalize` cannot duplicate it |
@@ -209,7 +209,9 @@ and are no longer returned; runs checkpointed before it search unfiltered.
 **Daily limits.** Runs on shared models (server providers, shared connections) count: 5 a UTC day for guests,
 20 for Google users, none for CLI tokens; runs on a user's own key never count. `Repository.create_run` returns
 an idempotent repeat first, then takes a per-user `pg_advisory_xact_lock` and counts inside the insert
-transaction, so concurrent requests cannot both pass. Over the limit: 429 with `Retry-After` until 00:00 UTC.
+transaction (and checks the idempotency key again under the lock), so concurrent requests cannot both pass. Over
+the limit: 429 with `Retry-After` until 00:00 UTC. Approving a `step_limit` or `invalid_tool_calls` escalation on a
+shared-model run grants more LLM calls, so for limited users only an admin may approve those (403).
 
 **Guest cleanup.** `athena.cleanup.purge_guests` runs hourly (Celery beat inside the worker) and on demand
 (`python -m athena.cli purge-guests`). A guest whose last session ended more than `ATHENA_GUEST_RETENTION_HOURS`

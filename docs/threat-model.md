@@ -119,14 +119,18 @@ per call, per-call timeouts, three bounded retries, Celery soft and hard time li
 
 Daily limits on shared models (the server's providers and shared connections): 5 runs a UTC day per guest, 20 per
 Google user, counted under a per-user lock in the insert transaction, 429 with `Retry-After` beyond that. Runs on
-a user's own key are not counted; they cost the owner nothing.
+a user's own key are not counted; they cost the owner nothing. A run on a shared model cannot be stretched past its
+step budget by its limited creator: approving a `step_limit` or `invalid_tool_calls` escalation on it needs an admin
+(403 otherwise, `test_limited_users_cannot_extend_a_shared_model_run`).
 
 Residual risks: a guest who reloads gets a new identity and a fresh 5 runs. Per-IP limits were rejected because
 behind Docker port mapping or a reverse proxy every visitor shares one address, which would cap the whole site.
 Mitigation: on a public site share only free-tier keys (the provider enforces its own free limits) and leave
 `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` unset. `POST /auth/guest` has no rate limit, so a script can create many
 sessions; they expire after 24 hours and the hourly cleanup deletes them a day later. Put a rate-limiting reverse
-proxy in front of the console and API before publishing them.
+proxy in front of the console and API before publishing them. Likewise `POST /connections/test` lets any visitor
+ask the server whether a key for a fixed public provider (Groq, OpenAI, ...) works, without a volume limit; it cannot
+reach other addresses (custom URLs are admin-only).
 
 ## LLM07 Misinformation (2025: LLM09)
 
@@ -164,6 +168,7 @@ an OWASP LLM Top 10 item but it is the risk the feature adds.
 | A visitor making the server call addresses on its own network | Presets with an editable URL (Kiro, Ollama, Other) are admin-only, refused with 403 before any request (`test_only_admins_share_connections_or_use_custom_urls`, `test_guests_cannot_use_custom_urls_or_share`). Other presets call fixed public endpoints. |
 | A user adding a provider that receives other users' prompts | A connection is private to its owner; only admins can share one (403 otherwise). Others cannot run on, verify or remove a private connection (404, `test_private_connections_stay_private`). Every change is in `audit_log`. |
 | Visitor keys | Stored encrypted like every key, used only for the owner's runs, deleted with a guest's other data by the cleanup. |
+| Existing connections exposed by the upgrade | Connections saved before owners existed became private to whoever added them; nothing is shared with visitors until an admin shares it. |
 | A model on a connection behaving worse than the built-in ones | It passes through the same allowlists, schemas, step budget and human approval (LLM03); a run on a connection completes the full approval scenario in `test_a_run_on_a_connected_provider_completes`. |
 
 Residual risks: DNS can change between the check and the request (DNS rebinding), and a provider on the Docker

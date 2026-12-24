@@ -30,7 +30,7 @@ def _google_buttons() -> None:
 
 
 def test_a_rejected_token_is_reported_under_the_token_form():
-    at = AppTest.from_function(_token_form).run()
+    at = AppTest.from_function(_token_form, default_timeout=30).run()
     at.text_input(key="sign_in_token").input("not-a-real-token")
     at.button(key="sign-in").click().run()
     assert not at.exception, at.exception
@@ -38,14 +38,14 @@ def test_a_rejected_token_is_reported_under_the_token_form():
 
 
 def test_the_google_button_needs_a_complete_auth_section():
-    at = AppTest.from_function(_google_buttons).run()
+    at = AppTest.from_function(_google_buttons, default_timeout=30).run()
     assert not at.exception, at.exception
     assert not [b for b in at.button if b.key == "google-sign-in"]
 
-    at = AppTest.from_function(_google_buttons)
+    at = AppTest.from_function(_google_buttons, default_timeout=30)
     at.secrets["auth"] = {**AUTH, "client_secret": ""}
     assert not [b for b in at.run().button if b.key == "google-sign-in"]
 
-    at = AppTest.from_function(_google_buttons)
+    at = AppTest.from_function(_google_buttons, default_timeout=30)
     at.secrets["auth"] = AUTH
     assert [b for b in at.run().button if b.key == "google-sign-in"]

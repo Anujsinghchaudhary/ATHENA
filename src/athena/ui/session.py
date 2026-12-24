@@ -83,10 +83,10 @@ def start() -> str | None:
     except ApiUnavailable:
         return API_UNREACHABLE
     except ApiError as exc:
-        if exc.status == 401:
+        if exc.status == 401 and "expired" in exc.detail:
             return GOOGLE_EXPIRED
-        if exc.status == 503:
-            return exc.detail[:1].upper() + exc.detail[1:] + "."
+        if exc.status in (401, 503):  # an invalid ID token, or Google sign-in off or unavailable on the API
+            return f"Google sign-in did not work: {exc.detail}."
         return f"Could not start a session (HTTP {exc.status})."
     return _adopt(session["token"])
 
@@ -126,14 +126,19 @@ def _end_api_session() -> None:
         pass
 
 
-def sign_out(notice: str | None = None) -> None:
-    """End the session. The next page load starts a new guest session; Google users are logged out of Google."""
-    was_google = kind() == "google" if signed_in() else False
-    _end_api_session()
+def _clear(notice: str | None) -> None:
+    """Forget the session; the next run starts one again (start())."""
     for key in list(st.session_state.keys()):
         del st.session_state[key]
     if notice:
         st.session_state[_NOTICE] = notice
+
+
+def sign_out(notice: str | None = None) -> None:
+    """End the session. The next page load starts a new guest session; Google users are logged out of Google."""
+    was_google = kind() == "google" if signed_in() else False
+    _end_api_session()
+    _clear(notice)
     if was_google and google_logged_in():
         st.logout()
 
@@ -212,7 +217,9 @@ def show_flash() -> None:
 def handle_api_error(exc: ApiError) -> None:
     """Render an API failure. An expired or revoked session starts over."""
     if exc.status == 401:
-        sign_out("Your session ended.")
+        # Not a sign-out: Google users stay logged in with Google, so start() exchanges the ID token again or
+        # shows the "sign-in has expired" screen; everyone else continues as a new guest.
+        _clear("Your session ended.")
         st.rerun()
     if isinstance(exc, ApiUnavailable):
         st.error("The ATHENA API is not reachable right now.", icon=":material/cloud_off:")

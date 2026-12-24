@@ -212,16 +212,18 @@ def test_google_sign_in_end_to_end(running_stack):
             _restart_api({"ATHENA_GOOGLE_CLIENT_ID": "", "ATHENA_GOOGLE_JWKS_URL": "", "ATHENA_ADMIN_EMAILS": ""})
 
 
-def _owned(db, user: str) -> dict[str, Any]:
-    def count(sql: str) -> int:
-        return db.execute(sql, (user,)).fetchone()["n"]
+def _owned(db, user: str, run_ids: list[str]) -> dict[str, Any]:
+    def count(sql: str, *params: Any) -> int:
+        return db.execute(sql, params or (user,)).fetchone()["n"]
 
     return {
         "runs": count("SELECT count(*) AS n FROM runs WHERE created_by = %s"),
         "sessions": count("SELECT count(*) AS n FROM user_sessions WHERE username = %s"),
         "preferences": count("SELECT count(*) AS n FROM user_preferences WHERE username = %s"),
         "connections": count("SELECT count(*) AS n FROM provider_connections WHERE owner = %s"),
-        "audit": count("SELECT count(*) AS n FROM audit_log a JOIN runs r ON r.id = a.run_id WHERE r.created_by = %s"),
+        # By run id and by actor: the runs are gone, so a join through them would always count 0.
+        "audit": count("SELECT count(*) AS n FROM audit_log WHERE run_id = ANY(%s::uuid[]) OR actor = %s", run_ids,
+                       f"user:{user}"),
     }
 
 
@@ -230,6 +232,7 @@ def test_guest_cleanup_removes_only_guests_who_are_gone(db, provider):
     stack.insert_session(db, gone, "guest", expires_in_hours=-72)
     gone_run = insert_run(db, gone, "completed")
     db.execute("INSERT INTO audit_log (run_id, actor, event) VALUES (%s, %s, 'run_created')", (gone_run, f"user:{gone}"))
+    db.execute("INSERT INTO audit_log (actor, event) VALUES (%s, 'guest_session_started')", (f"user:{gone}",))
     db.execute("INSERT INTO user_preferences (username, preferences) VALUES (%s, '{}')", (gone,))
     insert_connection(db, gone, provider.base_url)
 
@@ -242,9 +245,24 @@ def test_guest_cleanup_removes_only_guests_who_are_gone(db, provider):
     try:
         output = stack.compose("exec", "-T", "worker", "python", "-m", "athena.cli", "purge-guests")
         assert "purged" in output
-        assert _owned(db, gone) == {"runs": 0, "sessions": 0, "preferences": 0, "connections": 0, "audit": 0}
+        assert _owned(db, gone, [gone_run]) == {"runs": 0, "sessions": 0, "preferences": 0, "connections": 0, "audit": 0}
         assert db.execute("SELECT count(*) AS n FROM runs WHERE id = %s", (busy_run,)).fetchone()["n"] == 1
-        assert _owned(db, busy)["sessions"] == 1
+        assert _owned(db, busy, [busy_run])["sessions"] == 1
         assert current.run(current_run)["id"] == current_run  # a current guest keeps everything
     finally:
         db.execute("UPDATE runs SET status = 'failed', error = 'test cleanup' WHERE id = %s", (busy_run,))
+
+
+def test_limited_users_cannot_extend_a_shared_model_run(api, db):
+    """The daily limit counts runs, so approving a step-limit escalation would buy free LLM calls on a shared model."""
+    visitor = guest()
+    run_id = insert_run(db, username(visitor), "awaiting_approval", shared_model=True)
+    escalation = {"id": f"esc_{uuid.uuid4().hex[:8]}", "kind": "step_limit", "agent": "supervisor",
+                  "reason": "step budget used", "tool_calls": []}
+    db.execute("UPDATE runs SET pending_escalation = %s WHERE id = %s", (Jsonb(escalation), run_id))
+    try:
+        refused = visitor.decide(run_id, escalation["id"], "approve")
+        assert refused.status_code == 403 and "admin" in refused.json()["detail"]
+        assert stack.Api(api.token).run(run_id)["status"] == "awaiting_approval"  # nothing was recorded
+    finally:
+        db.execute("UPDATE runs SET status = 'failed', error = 'test cleanup' WHERE id = %s", (run_id,))

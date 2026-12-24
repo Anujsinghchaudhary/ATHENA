@@ -57,6 +57,9 @@ from athena.tracing import get_tracer, init_tracing, run_context
 
 log = logging.getLogger(__name__)
 
+# Approving these escalations grants more LLM calls (a new step budget, or another try after invalid turns).
+EXTENDING_ESCALATIONS = frozenset({"step_limit", "invalid_tool_calls"})
+
 
 @dataclass
 class AppState:
@@ -574,7 +577,14 @@ def get_run(run_id: uuid.UUID, request: Request, user: User) -> dict[str, Any]:
 def decide(run_id: uuid.UUID, body: DecisionIn, request: Request, user: User) -> dict[str, Any]:
     """Approve or reject a paused run. Its creator and admins may decide it."""
     st = state(request)
-    _visible_run(st.repo, str(run_id), user)
+    run = _visible_run(st.repo, str(run_id), user)
+    pending_kind = (run.get("pending_escalation") or {}).get("kind")
+    if (body.decision == "approve" and pending_kind in EXTENDING_ESCALATIONS and run.get("shared_model")
+            and not user.is_admin and access.daily_limit(user, st.settings) is not None):
+        # The daily limit counts runs; approving these would buy more LLM calls on a shared model for free.
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "only an admin can let a run on a shared model continue past its step budget; "
+                            "reject it and start a new run, or use your own API key")
     with run_context(str(run_id)), get_tracer().start_as_current_span("athena.api.decision") as span:
         span.set_attribute("athena.escalation_id", body.escalation_id)
         span.set_attribute("athena.decision", body.decision)

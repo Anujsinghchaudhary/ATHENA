@@ -21,6 +21,8 @@ def render_unavailable(problem: str) -> None:
         st.error(problem, icon=":material/cloud_off:")
         if st.button("Try again", key="retry-sign-in", type="primary", icon=":material/refresh:"):
             st.rerun()
+        if session.google_logged_in() and st.button("Continue as guest", key="continue-as-guest"):
+            st.logout()  # the next page load starts a guest session
 
 
 def render_google_expired() -> None:

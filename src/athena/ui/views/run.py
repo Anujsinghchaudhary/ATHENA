@@ -95,8 +95,10 @@ def submit(decision: str) -> None:
         with session.api() as client:
             client.decide(run_id, escalation["id"], decision, comment)
     except ApiError as exc:
+        detail = exc.detail.rstrip(".")
         st.session_state["decision_problem"] = (
             "This review was already decided, or the run moved on." if exc.status == 409
+            else f"{detail[:1].upper()}{detail[1:]}." if exc.status == 403
             else f"The decision was not recorded (HTTP {exc.status})."
         )
         return

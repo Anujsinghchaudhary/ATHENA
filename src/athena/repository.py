@@ -70,6 +70,12 @@ class Repository:
             if shared_model and daily_limit is not None:
                 conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                              (f"athena-quota:{created_by}",))
+                if idempotency_key is not None:  # a concurrent repeat may have inserted while we waited
+                    existing = conn.execute(
+                        "SELECT * FROM runs WHERE idempotency_key = %s", (idempotency_key,)
+                    ).fetchone()
+                    if existing is not None:
+                        return existing, False
                 used = int(conn.execute(_COUNT_SHARED_TODAY, (created_by,)).fetchone()["n"])
                 if used >= daily_limit:
                     raise QuotaExceeded(daily_limit, used)
