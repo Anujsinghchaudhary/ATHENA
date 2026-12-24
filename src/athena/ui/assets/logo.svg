@@ -1,17 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 132 32" role="img" aria-label="ATHENA">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 32" role="img" aria-label="ATHENA">
   <defs>
-    <linearGradient id="athena-logo-bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6370EE"/>
-      <stop offset="1" stop-color="#3C48C2"/>
+    <radialGradient id="athena-logo-bg" cx="0.4" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#24211C"/>
+      <stop offset="1" stop-color="#0E0D0B"/>
+    </radialGradient>
+    <linearGradient id="athena-logo-marble" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F6EEDF"/>
+      <stop offset="1" stop-color="#E0CDA9"/>
     </linearGradient>
   </defs>
-  <rect width="32" height="32" rx="8" fill="url(#athena-logo-bg)"/>
-  <path d="M8.2 8.6 11.6 12.2M23.8 8.6 20.4 12.2" stroke="#fff" stroke-width="2" stroke-linecap="round"/>
-  <circle cx="11.6" cy="16.4" r="4.4" fill="#fff"/>
-  <circle cx="20.4" cy="16.4" r="4.4" fill="#fff"/>
-  <circle cx="11.9" cy="16.6" r="1.9" fill="#232A86"/>
-  <circle cx="20.1" cy="16.6" r="1.9" fill="#232A86"/>
-  <path d="M16 20.2 14.5 22.6h3z" fill="#F4C254"/>
-  <text x="42" y="22" fill="#5A67E2" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Helvetica, Arial, sans-serif"
-        font-size="16.5" font-weight="650" letter-spacing="2.6">ATHENA</text>
+  <rect width="32" height="32" rx="7.5" fill="url(#athena-logo-bg)"/>
+  <path fill="url(#athena-logo-marble)" d="M13 19 L21.6 19 C22 20.2 22.6 21 23.6 22.2 C23.8 22.5 23.5 22.8 23 22.8 L22.6 22.9 C22.9 23.3 22.9 23.6 22.6 23.8 C22.9 24.1 22.8 24.5 22.4 24.7 C22.6 25.4 22.2 26.2 21.2 26.4 C20 26.6 19.4 26.8 19.4 27.6 L19.8 32 L12.6 32 C13.2 29 13.4 26.5 12.6 24 C11.8 22 12 20.4 13 19 Z"/>
+  <path fill="#C9A25A" d="M9.8 18.4 C10.8 19.4 12.8 19.4 14 19 L14.2 23.2 C13.2 24.4 11.4 24.2 10.6 23 C11.5 22.4 10.6 21.6 10.1 21 C10.8 20.3 10.2 19.5 9.8 18.4 Z"/>
+  <ellipse cx="21.3" cy="20.8" rx="0.75" ry="0.35" fill="#3A2E1E"/>
+  <path fill="url(#athena-logo-marble)" stroke="#15130F" stroke-width="0.9" paint-order="stroke" d="M11 13.5 C9.2 12.6 8.6 11.2 9 10 C8 9.2 8 7.6 8.9 6.8 C8.6 5.6 9.4 4.2 10.6 3.8 C11.4 2.6 13.2 2 14.6 2.4 C16 1.8 18 2.1 19.2 3.2 C20.8 3.8 21.6 5.6 20.9 7 C20.6 8.2 19.2 8.8 18.2 8.2 C17.2 7.8 17 6.8 17.4 6.2 C16.2 5.6 14.8 6 14.2 7.2 C13.6 8.4 13.8 10.2 15 11.6 Z"/>
+  <path fill="none" stroke="#B8893F" stroke-width="0.85" stroke-linecap="round" d="M12.4 11.4 C11.2 9.4 11.2 6.6 12.8 5.2 C14.4 3.8 17 3.7 18.8 4.9"/>
+  <path fill="url(#athena-logo-marble)" stroke="#15130F" stroke-width="0.9" paint-order="stroke" d="M9.6 18.8 C8.8 13.8 11.6 9.6 16.4 9.5 C20.2 9.5 22.6 11.8 23 14.6 L27.2 14.8 C27.9 14.9 27.9 15.8 27.3 16.1 L21.2 19.3 C17.6 19.7 13 19.7 9.6 18.8 Z"/>
+  <path fill="none" stroke="#B8893F" stroke-width="0.85" stroke-linecap="round" d="M10.4 17.9 C14 18.6 18 18.6 21.2 18.2 L26.6 15.7"/>
+  <path fill="none" stroke="#15130F" stroke-width="0.8" stroke-linecap="round" d="M8.9 10.2 l1.5 .3 M8.8 7 l1.5 .6 M10.4 3.9 l1 1 M14.5 2.3 l.2 1.4 M19 3.1 l-.8 1.1 M18.6 14.6 h2.2"/>
+  <text x="42" y="22.5" fill="#A07A3A" font-family="Cinzel, 'Trajan Pro', 'Cormorant Garamond', Georgia, 'Times New Roman', serif"
+        font-size="16" font-weight="600" letter-spacing="3.2">ATHENA</text>
 </svg>
