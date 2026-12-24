@@ -67,9 +67,10 @@ class GraphHarness:
         self.config = {"configurable": {"thread_id": self.run_id}, "recursion_limit": recursion_limit(max_steps)}
         self.max_steps = max_steps
 
-    def start(self, task: str = "Investigate the EU checkout failures.") -> dict[str, Any]:
+    def start(self, task: str = "Investigate the EU checkout failures.", owner: str | None = None) -> dict[str, Any]:
         self.graph.invoke(
-            initial_state(run_id=self.run_id, task=task, provider="scripted", max_steps=self.max_steps),
+            initial_state(run_id=self.run_id, task=task, provider="scripted", max_steps=self.max_steps,
+                          owner=owner),
             self.config,
             durability="sync",
         )

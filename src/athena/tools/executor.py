@@ -57,7 +57,7 @@ class ToolExecutor(ABC):
         self.search = search
         self._max_attempts = max_attempts
 
-    def execute(self, run_id: str, call: ToolCall, tool: Tool) -> ToolOutcome:
+    def execute(self, run_id: str, call: ToolCall, tool: Tool, owner: str | None = None) -> ToolOutcome:
         key = idempotency_key(run_id, call.id)
         with get_tracer().start_as_current_span(f"athena.tool.{tool.name}") as span:
             span.set_attribute("athena.tool.name", tool.name)
@@ -79,7 +79,7 @@ class ToolExecutor(ABC):
             try:
                 for attempt in retrying:
                     with attempt:
-                        outcome = self._execute_once(run_id, key, call, tool, args)
+                        outcome = self._execute_once(run_id, key, call, tool, args, owner)
             except (TransientToolError, psycopg.OperationalError) as exc:
                 span.set_attribute("athena.tool.outcome", "infrastructure_error")
                 raise TransientToolError(f"{tool.name} failed after {self._max_attempts} attempts: {exc}") from exc
@@ -88,7 +88,9 @@ class ToolExecutor(ABC):
             return outcome
 
     @abstractmethod
-    def _execute_once(self, run_id: str, key: str, call: ToolCall, tool: Tool, args: Any) -> ToolOutcome: ...
+    def _execute_once(
+        self, run_id: str, key: str, call: ToolCall, tool: Tool, args: Any, owner: str | None
+    ) -> ToolOutcome: ...
 
 
 class PostgresSideEffectStore:
@@ -130,7 +132,9 @@ class PostgresToolExecutor(ToolExecutor):
         self._pool = pool
         self._settings = settings
 
-    def _execute_once(self, run_id: str, key: str, call: ToolCall, tool: Tool, args: Any) -> ToolOutcome:
+    def _execute_once(
+        self, run_id: str, key: str, call: ToolCall, tool: Tool, args: Any, owner: str | None
+    ) -> ToolOutcome:
         timeout_ms = str(int(self._settings.tool_timeout_s * 1000))
         try:
             # Any exception rolls back the whole transaction: ledger row and side effect together.
@@ -166,6 +170,7 @@ class PostgresToolExecutor(ToolExecutor):
                     idempotency_key=key,
                     store=PostgresSideEffectStore(conn, run_id, key),
                     search=self.search,
+                    owner=owner,
                 )
                 result = tool.run(args, ctx)
                 conn.execute(
@@ -206,13 +211,16 @@ class InMemoryToolExecutor(ToolExecutor):
         self.ledger: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
 
-    def _execute_once(self, run_id: str, key: str, call: ToolCall, tool: Tool, args: Any) -> ToolOutcome:
+    def _execute_once(
+        self, run_id: str, key: str, call: ToolCall, tool: Tool, args: Any, owner: str | None
+    ) -> ToolOutcome:
         with self._lock:
             entry = self.ledger.get(key)
             if entry is not None:
                 entry["replays"] += 1
                 return ToolOutcome(ok=True, result=entry["result"], replayed=True)
-            ctx = ToolContext(run_id=run_id, tool_call_id=call.id, idempotency_key=key, store=self.store, search=self.search)
+            ctx = ToolContext(run_id=run_id, tool_call_id=call.id, idempotency_key=key, store=self.store,
+                              search=self.search, owner=owner)
             try:
                 result = tool.run(args, ctx)
             except ToolError as exc:

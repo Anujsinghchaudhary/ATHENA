@@ -213,3 +213,27 @@ def test_approval_is_bound_to_the_reviewed_arguments():
     # the escalation still describes the original arguments; approving must not run the tampered call
     harness.decide("approve")
     assert harness.executor.store.tickets == []
+
+
+@pytest.mark.parametrize("owner", ["alice", None])
+def test_memory_searches_and_summaries_are_scoped_to_the_run_owner(owner):
+    search = FakeSearch()
+    script = {
+        "supervisor": [
+            tool_turn(call("delegate", agent="researcher", instructions="Look for similar past incidents.")),
+            tool_turn(call("finish", answer="No similar incidents.")),
+        ],
+        "researcher": [
+            tool_turn(call("search_memory", query="checkout timeouts")),
+            text_turn("Nothing similar in past runs."),
+        ],
+    }
+    harness = GraphHarness(script, search=search)
+    final = harness.start(owner=owner)
+    assert final["status"] == "completed"
+    assert search.memory_owners == [owner]
+    metadata = harness.memory.metadata[harness.run_id]
+    if owner:
+        assert metadata["owner"] == owner
+    else:
+        assert "owner" not in metadata  # Chroma metadata values cannot be None

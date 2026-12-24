@@ -302,7 +302,7 @@ class Nodes:
             if tool.side_effect and call.id not in approved:
                 outcome = ToolOutcome(ok=False, error="not executed: no reviewer approval for this call")
             else:
-                outcome = self.deps.executor.execute(state["run_id"], call, tool)
+                outcome = self.deps.executor.execute(state["run_id"], call, tool, owner=state.get("owner"))
             self.deps.audit(
                 state["run_id"],
                 f"tool:{call.name}",
@@ -362,15 +362,14 @@ class Nodes:
             return {"status": "rejected"}
         actions = "; ".join(f"{a['tool']} -> {a['result']}" for a in state["actions"]) or "none"
         document = f"Task: {state['task']}\nOutcome: {state['final_answer']}\nActions: {actions}"
-        self.deps.memory.remember_run(
-            state["run_id"],
-            document,
-            {
-                "run_id": state["run_id"],
-                "provider": state["provider"],
-                "status": "completed",
-                "completed_at": utcnow_iso(),
-                "steps": state["step_count"],
-            },
-        )
+        metadata: dict[str, Any] = {
+            "run_id": state["run_id"],
+            "provider": state["provider"],
+            "status": "completed",
+            "completed_at": utcnow_iso(),
+            "steps": state["step_count"],
+        }
+        if state.get("owner"):  # Chroma metadata values cannot be None
+            metadata["owner"] = state["owner"]
+        self.deps.memory.remember_run(state["run_id"], document, metadata)
         return {"status": "completed"}

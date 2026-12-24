@@ -39,7 +39,7 @@ class SideEffectStore(Protocol):
 class SearchBackend(Protocol):
     def search_knowledge(self, query: str) -> list[dict[str, Any]]: ...
 
-    def search_memory(self, query: str) -> list[dict[str, Any]]: ...
+    def search_memory(self, query: str, owner: str | None = None) -> list[dict[str, Any]]: ...
 
 
 @dataclass(frozen=True)
@@ -49,6 +49,8 @@ class ToolContext:
     idempotency_key: str
     store: SideEffectStore
     search: SearchBackend
+    # The run's creator; memory searches see only that user's runs. None: unscoped (older runs).
+    owner: str | None = None
 
 
 def _strip_titles(node: Any) -> Any:

@@ -133,7 +133,8 @@ class RunAdvancer:
                 refs.connection_ref(str(run["connection_id"]), run["model"]) if run.get("connection_id") else run["provider"]
             )
             graph_input: Any = initial_state(
-                run_id=run_id, task=run["task"], provider=provider_ref, max_steps=run["max_steps"]
+                run_id=run_id, task=run["task"], provider=provider_ref, max_steps=run["max_steps"],
+                owner=run["created_by"],
             )
             event, data = "run_started", {"trigger": trigger}
         elif snapshot.interrupts:

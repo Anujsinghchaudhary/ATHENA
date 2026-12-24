@@ -1,6 +1,6 @@
-"""Celery app. One task, ``athena.advance_run``, which is idempotent and safe to redeliver.
+"""Celery app. ``athena.advance_run`` (idempotent, safe to redeliver) and the hourly ``athena.purge_guests``.
 
-Start with: ``celery -A athena.worker:celery_app worker --queues athena``
+Start with: ``celery -A athena.worker:celery_app worker --queues athena -B`` (``-B`` runs the hourly schedule).
 """
 
 from __future__ import annotations
@@ -19,10 +19,11 @@ from celery.signals import (
     worker_ready,
 )
 
+from athena.cleanup import purge_guests
 from athena.config import get_settings
 from athena.db import connect, is_run_locked
 from athena.logging_setup import install_redaction
-from athena.queue import ADVANCE_RUN, QUEUE, enqueue_advance, make_celery
+from athena.queue import ADVANCE_RUN, PURGE_GUESTS, QUEUE, enqueue_advance, make_celery
 from athena.runner import RetryableRunError, RunBusy, Runtime
 from athena.tracing import flush_tracing, init_tracing
 
@@ -46,6 +47,8 @@ celery_app.conf.update(
     # On SIGTERM (REMAP_SIGTERM=SIGQUIT), give tasks this long, then requeue unacknowledged messages.
     worker_soft_shutdown_timeout=settings.worker_soft_shutdown_timeout_s,
     worker_enable_soft_shutdown_on_idle=True,
+    # Embedded beat (worker -B): delete the data of guests who are gone (athena.cleanup).
+    beat_schedule={"purge-guests": {"task": PURGE_GUESTS, "schedule": 3600.0, "options": {"queue": QUEUE}}},
 )
 
 _runtime: Runtime | None = None
@@ -140,4 +143,11 @@ def advance_run(self: Task, run_id: str, trigger: str) -> str:
     finally:
         flush_tracing()
 
-__all__ = ["ADVANCE_RUN", "QUEUE", "advance_run", "celery_app"]
+@celery_app.task(name=PURGE_GUESTS, acks_late=False)
+def purge_guests_task() -> dict[str, int]:
+    rt = runtime()
+    result = purge_guests(settings, rt.pool, rt.memory)
+    return {"guests": result.guests, "runs": result.runs}
+
+
+__all__ = ["ADVANCE_RUN", "PURGE_GUESTS", "QUEUE", "advance_run", "celery_app", "purge_guests_task"]

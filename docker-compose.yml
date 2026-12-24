@@ -135,8 +135,9 @@ services:
 
   worker:
     <<: *athena-service
+    # -B embeds the scheduler that runs the hourly guest cleanup; /app is not writable, so its state is in /tmp.
     command: ["celery", "-A", "athena.worker:celery_app", "worker", "--loglevel=INFO", "--queues=athena",
-              "--concurrency=2", "--hostname=worker@%h"]
+              "--concurrency=2", "--hostname=worker@%h", "-B", "--schedule=/tmp/celerybeat-schedule"]
     environment:
       <<: *athena-env
       # Celery soft shutdown on SIGTERM: requeue unacknowledged tasks before exiting.

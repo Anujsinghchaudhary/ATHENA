@@ -30,9 +30,13 @@ class AthenaState(TypedDict):
     actions: list[dict[str, Any]]
     status: RunStatus
     final_answer: str | None
+    # The run's creator. Scopes long-term memory to that user. Missing in runs checkpointed before it existed.
+    owner: str | None
 
 
-def initial_state(*, run_id: str, task: str, provider: str, max_steps: int) -> AthenaState:
+def initial_state(
+    *, run_id: str, task: str, provider: str, max_steps: int, owner: str | None = None
+) -> AthenaState:
     return AthenaState(
         run_id=run_id,
         task=task,
@@ -52,4 +56,5 @@ def initial_state(*, run_id: str, task: str, provider: str, max_steps: int) -> A
         actions=[],
         status="running",
         final_answer=None,
+        owner=owner,
     )

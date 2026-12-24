@@ -40,7 +40,7 @@ class SearchMemory(Tool):
     side_effect = False
 
     def run(self, args: SearchQueryArgs, ctx: ToolContext) -> dict[str, Any]:
-        return {"results": ctx.search.search_memory(args.query)}
+        return {"results": ctx.search.search_memory(args.query, owner=ctx.owner)}
 
 
 class CreateTicketArgs(StrictArgs):

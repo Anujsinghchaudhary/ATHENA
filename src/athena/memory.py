@@ -2,6 +2,7 @@
 
 * ``athena_knowledge``: runbooks from ``knowledge/*.md``, upserted by file name on worker start.
 * ``athena_memory``: one document per completed run, upserted with ``id = run_id`` by the ``finalize`` node.
+  Its ``owner`` metadata is the run's creator; a run's agents search only their creator's runs.
 
 Embeddings are computed locally with Chroma's default all-MiniLM-L6-v2 ONNX model (baked into the image), so
 memory works offline and no text leaves the deployment for embedding.
@@ -104,12 +105,15 @@ class ChromaMemory:
         ]
 
     # Run memory -----------------------------------------------------------------------------------------
-    def search_memory(self, query: str) -> list[dict[str, Any]]:
+    def search_memory(self, query: str, owner: str | None = None) -> list[dict[str, Any]]:
+        """Past runs like ``query``. With ``owner``, only that user's runs; entries without an owner never match."""
+        filters: dict[str, Any] = {"where": {"owner": owner}} if owner else {}
+
         def query_memory() -> Any:
             collection = self._collection(MEMORY_COLLECTION)
             if collection.count() == 0:
                 return None
-            return collection.query(query_texts=[query], n_results=self._settings.memory_top_k)
+            return collection.query(query_texts=[query], n_results=self._settings.memory_top_k, **filters)
 
         result = _with_timeout(query_memory, self._timeout_s, "memory query")
         if result is None:
@@ -133,3 +137,10 @@ class ChromaMemory:
             self._timeout_s,
             "memory upsert",
         )
+
+    def forget_runs(self, run_ids: list[str]) -> None:
+        """Delete these runs' summaries (guest cleanup). Ids that were never stored are ignored."""
+        if not run_ids:
+            return
+        ids = list(run_ids)
+        _with_timeout(lambda: self._collection(MEMORY_COLLECTION).delete(ids=ids), self._timeout_s, "memory delete")

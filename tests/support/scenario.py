@@ -117,6 +117,7 @@ class FakeSearch:
     def __init__(self, knowledge: list[dict[str, Any]] | None = None) -> None:
         self.knowledge = knowledge
         self.queries: list[tuple[str, str]] = []
+        self.memory_owners: list[str | None] = []
 
     def search_knowledge(self, query: str) -> list[dict[str, Any]]:
         self.queries.append(("knowledge", query))
@@ -138,14 +139,17 @@ class FakeSearch:
             },
         ]
 
-    def search_memory(self, query: str) -> list[dict[str, Any]]:
+    def search_memory(self, query: str, owner: str | None = None) -> list[dict[str, Any]]:
         self.queries.append(("memory", query))
+        self.memory_owners.append(owner)
         return []
 
 
 class FakeMemory:
     def __init__(self) -> None:
         self.documents: dict[str, str] = {}
+        self.metadata: dict[str, dict[str, Any]] = {}
 
     def remember_run(self, run_id: str, document: str, metadata: dict[str, Any]) -> None:
         self.documents[run_id] = document
+        self.metadata[run_id] = metadata

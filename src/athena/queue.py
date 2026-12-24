@@ -8,6 +8,7 @@ from athena.config import Settings
 
 QUEUE = "athena"
 ADVANCE_RUN = "athena.advance_run"
+PURGE_GUESTS = "athena.purge_guests"
 
 
 def make_celery(settings: Settings) -> Celery:
