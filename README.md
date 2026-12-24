@@ -135,7 +135,9 @@ The console is laid out like ChatGPT: each run is a conversation with the agents
   task, then ATHENA's turns (a collapsed list of steps, the specialist's report, and a card with an indigo edge for
   each proposed action with every argument), your decisions, and the final answer. Messages fade in as they
   appear; with the OS setting "reduce motion" nothing animates. When a run needs a decision, an amber review card
-  offers Approve and Reject, with a confirmation step by default.
+  offers Approve and Reject, with a confirmation step by default. The **Agent map** button in the run's header shows
+  a live mind map of the agents: the agent working now glows with its name and current task, and the panel
+  estimates when the run will finish (see [docs/ui.md](docs/ui.md#agent-map)).
 * **Settings** (account menu) has four tabs: **API connections** (below); **Preferences** (auto-refresh, relative
   or absolute times, history length, built-in model preselected for new runs, decision confirmation), saved to
   your account; **Account** (your name and role); and **System** (the server's read-only configuration).
@@ -198,10 +200,10 @@ All checks run with the stack up (`docker compose up -d --build --wait`) and use
 
 | Check | Command | What it asserts |
 | --- | --- | --- |
-| Everything | `uv run pytest` | All checks below, the console tests and unit tests (166 tests) |
+| Everything | `uv run pytest` | All checks below, the console tests and unit tests (211 tests) |
 | Crash-resume | `uv run pytest tests/integration/test_crash_resume.py` | A worker is SIGKILLed after `create_ticket` committed and before the checkpoint; after restart the run resumes from the last checkpoint (new checkpoint's parent is the pre-crash one), each tool has exactly one committed execution, `create_ticket` was served from the ledger, no LLM step ran twice |
 | Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; open each from the sidebar and approve one and reject the other with the console's buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth and roles enforced |
-| Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: bad tokens are refused and sign-out works; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; requesters see the review but no Approve / Reject; sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |
+| Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: bad tokens are refused and sign-out works; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; requesters see the review but no Approve / Reject; sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; the run page's Agent map shows who is working and the estimated finish, and marks Human review as waiting while a run is paused; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |
 | Provider parity | `uv run pytest tests/unit/test_provider_parity.py` | The same scenario through the OpenAI and Anthropic adapters (real SDKs, vcrpy cassettes) yields the identical normalized tool-call sequence (no stack needed) |
 | API connections | `uv run pytest tests/integration/test_connections_api.py` | Against a local fake OpenAI-compatible server: Verify reports a good and a wrong key without saving; a saved connection's models appear in `GET /models` and a run on one completes the full scenario, approval included; a revoked key shows as failed after Verify; names are unique; a Kiro Crew gateway connects but runs on it are refused; internal and metadata URLs are refused; requesters cannot manage connections; the console flow (tile, Verify, green badge, Save, dropdown) works through `AppTest` |
 | Fresh clone | `git clone <repo> athena && cd athena && docker compose up -d --build --wait && uv run pytest` | The full suite passes from a clean checkout |
@@ -356,7 +358,7 @@ src/athena/
   worker.py     Celery app, task, recovery scan
   api.py        FastAPI
   ui/           Streamlit console (chat layout): app.py, views/home.py + views/run.py, chat.py, connections_ui.py,
-                theme in .streamlit/
+                mindmap.py + mindmap_ui.py (agent map), theme in .streamlit/
   db.py, repository.py, memory.py, tracing.py, logging_setup.py, config.py, cli.py
 knowledge/      runbooks seeded into ChromaDB
 tests/unit/     no Docker needed

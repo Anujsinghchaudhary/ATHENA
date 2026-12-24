@@ -347,3 +347,7 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
   box-shadow: var(--athena-shadow-md);
   animation: athena-fade-in-up 300ms ease-out both;
 }
+
+/* Agent map panel on the run page. The map itself is an SVG image with its own styles (assets/mindmap.css). */
+.st-key-agent-map-panel { border-radius: 1.25rem; }
+.st-key-agent-map-panel [data-testid="stImage"] img { width: 100%; height: auto; }

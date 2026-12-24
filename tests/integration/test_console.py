@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import uuid
 
@@ -19,6 +20,14 @@ HOME_HEADING = "## What should ATHENA look into?"
 
 def markdown(at: AppTest) -> list[str]:
     return [m.value for m in at.markdown]
+
+
+def agent_maps(at: AppTest) -> list[str]:
+    """The agent map SVGs on the page (shown with st.image as data URIs)."""
+    prefix = "data:image/svg+xml;base64,"
+    urls = [url for image in at.get("image") for url in image.value if url.startswith(prefix)]
+    svgs = [base64.b64decode(url.removeprefix(prefix)).decode() for url in urls]
+    return [svg for svg in svgs if 'class="mm-map' in svg]
 
 
 def console(token: str | None = None) -> AppTest:
@@ -76,7 +85,11 @@ def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
     # The task is the first message of the conversation, and the run is now in the sidebar history.
     assert at.chat_message[0].name == "user"
     assert any(b.key == f"hist-{run_id}" for b in at.sidebar.button)
-
+    # The live agent map is one click away on the run page the composer opened.
+    assert any(b.key == "agent-map" and b.label == "Agent map" for b in at.button)
+    at.button(key="agent-map").click().run()  # while the run is still working: the live fragment draws it
+    assert not at.exception, at.exception
+    assert agent_maps(at)
     api = stack.Api(token)
     detail = api.wait_for(run_id, {"awaiting_approval"})
     assert (detail["provider"], detail["max_steps"], detail["created_by"]) == ("anthropic", 10, name)
@@ -85,6 +98,34 @@ def test_start_a_run_from_the_composer_and_watch_it_pause(fresh_reviewer):
     assert any("Review required" in m for m in markdown(at))
     assert any(b.key == f"review-{run_id}" for b in at.sidebar.button)  # listed under "Needs review"
     assert api.decide(run_id, detail["pending_escalation"]["id"], "reject", "test cleanup").status_code == 202
+
+
+def test_agent_map_shows_who_works_and_when_the_run_should_finish(fresh_reviewer):
+    _, token = fresh_reviewer
+    reviewer = stack.Api(token)
+    run_id = reviewer.create_run(SAMPLE_TASK)
+    escalation = reviewer.wait_for(run_id, {"awaiting_approval"})["pending_escalation"]
+    try:
+        at = console(token)
+        at.button(key=f"hist-{run_id}").click().run()
+        at.button(key="agent-map").click().run()
+        assert not at.exception, at.exception
+        maps = agent_maps(at)
+        assert len(maps) == 1
+        assert 'class="mm-node mm-waiting" data-node="human_review"' in maps[0]
+        # The proposed actions have not run, so Tools is not done.
+        tools = maps[0].split('data-node="tools"')[1].split("</g>")[0]
+        assert 'class="mm-node mm-idle" data-node="tools"' in maps[0]
+        assert ">Proposed</text>" in tools and "Done" not in tools
+        for label in ("Supervisor", "Researcher", "Operator", "Tools", "Human review", "Finalize"):
+            assert f">{label}</text>" in maps[0]
+        assert any(t.value == "Waiting for Human review: Actions need approval" for t in at.text)
+        assert any("Paused for review" in c.value for c in at.caption)
+        assert at.button(key="agent-map").label == "Hide agent map"
+        at.button(key="agent-map").click().run()  # the same button closes it
+        assert not agent_maps(at)
+    finally:
+        assert reviewer.decide(run_id, escalation["id"], "reject", "test cleanup").status_code == 202
 
 
 def test_suggestion_starts_the_recorded_task(fresh_reviewer):
