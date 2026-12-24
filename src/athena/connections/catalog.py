@@ -37,6 +37,11 @@ class ProviderPreset:
     runnable: bool = True
     note: str | None = None
 
+    @property
+    def admin_only(self) -> bool:
+        """Presets with an editable URL make the server call any address, including the owner's LAN."""
+        return self.base_url_editable
+
 
 PRESETS: tuple[ProviderPreset, ...] = (
     ProviderPreset(

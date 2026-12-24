@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
+from datetime import datetime
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -18,6 +19,21 @@ RUN_STATUSES = ("queued", "running", "awaiting_approval", "completed", "rejected
 
 class DecisionConflict(Exception):
     """The decision does not apply: wrong run state, stale escalation id, or already decided."""
+
+
+class QuotaExceeded(Exception):
+    """The user has used today's runs on shared models."""
+
+    def __init__(self, limit: int, used: int) -> None:
+        super().__init__(f"daily limit of {limit} runs on shared models reached ({used} used)")
+        self.limit = limit
+        self.used = used
+
+
+_COUNT_SHARED_TODAY = (
+    "SELECT count(*) AS n FROM runs WHERE created_by = %s AND shared_model "
+    "AND created_at >= date_trunc('day', now(), 'UTC')"
+)
 
 
 class Repository:
@@ -35,19 +51,38 @@ class Repository:
         created_by: str,
         idempotency_key: str | None,
         connection_id: str | None = None,
+        shared_model: bool = False,
+        daily_limit: int | None = None,
     ) -> tuple[dict[str, Any], bool]:
-        """Insert a run. Returns (run, created). A repeated Idempotency-Key returns the original run."""
+        """Insert a run. Returns (run, created). A repeated Idempotency-Key returns the original run.
+
+        With ``shared_model`` and a ``daily_limit``, the user's runs on shared models today are counted under a
+        per-user transaction lock, so concurrent requests cannot both pass the limit. Raises ``QuotaExceeded``.
+        """
         run_id = str(uuid.uuid4())
-        with self.pool.connection() as conn:
+        with self.pool.connection() as conn, conn.transaction():
+            if idempotency_key is not None:
+                existing = conn.execute(
+                    "SELECT * FROM runs WHERE idempotency_key = %s", (idempotency_key,)
+                ).fetchone()
+                if existing is not None:
+                    return existing, False
+            if shared_model and daily_limit is not None:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                             (f"athena-quota:{created_by}",))
+                used = int(conn.execute(_COUNT_SHARED_TODAY, (created_by,)).fetchone()["n"])
+                if used >= daily_limit:
+                    raise QuotaExceeded(daily_limit, used)
             row = conn.execute(
                 """
                 INSERT INTO runs (id, task, provider, model, status, created_by, idempotency_key, max_steps,
-                                  connection_id)
-                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s, %s)
+                                  connection_id, shared_model)
+                VALUES (%s, %s, %s, %s, 'queued', %s, %s, %s, %s, %s)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING *
                 """,
-                (run_id, task, provider, model, created_by, idempotency_key, max_steps, connection_id),
+                (run_id, task, provider, model, created_by, idempotency_key, max_steps, connection_id,
+                 shared_model),
             ).fetchone()
             if row is not None:
                 return row, True
@@ -55,17 +90,30 @@ class Repository:
             assert existing is not None
             return existing, False
 
+    def count_shared_runs_today(self, username: str) -> int:
+        with self.pool.connection() as conn:
+            return int(conn.execute(_COUNT_SHARED_TODAY, (username,)).fetchone()["n"])
+
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.pool.connection() as conn:
             return conn.execute("SELECT * FROM runs WHERE id = %s", (run_id,)).fetchone()
 
-    def list_runs(self, statuses: list[str] | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    def list_runs(
+        self, statuses: list[str] | None = None, limit: int = 100, created_by: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Newest first. ``created_by`` limits the list to one user's runs."""
+        clauses, params = [], []
+        if statuses:
+            clauses.append("status = ANY(%s)")
+            params.append(statuses)
+        if created_by is not None:
+            clauses.append("created_by = %s")
+            params.append(created_by)
+        where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
         with self.pool.connection() as conn:
-            if statuses:
-                return conn.execute(
-                    "SELECT * FROM runs WHERE status = ANY(%s) ORDER BY created_at DESC LIMIT %s", (statuses, limit)
-                ).fetchall()
-            return conn.execute("SELECT * FROM runs ORDER BY created_at DESC LIMIT %s", (limit,)).fetchall()
+            return conn.execute(
+                f"SELECT * FROM runs {where}ORDER BY created_at DESC LIMIT %s", (*params, limit)
+            ).fetchall()
 
     def update_run(self, run_id: str, **fields: Any) -> None:
         allowed = {"status", "pending_escalation", "final_answer", "error", "step_count"}
@@ -204,6 +252,48 @@ class Repository:
                 "SELECT username, role FROM api_tokens WHERE token_hash = %s AND revoked_at IS NULL",
                 (self.hash_token(token),),
             ).fetchone()
+
+    def revoke_token(self, token: str) -> bool:
+        """Revoke a CLI token. True when a live token was revoked."""
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "UPDATE api_tokens SET revoked_at = now() WHERE token_hash = %s AND revoked_at IS NULL",
+                (self.hash_token(token),),
+            ).rowcount > 0
+
+    # Console sessions (guests and Google users) -------------------------------------------------------------
+    def create_session(
+        self, *, kind: str, username: str, email: str | None, email_verified: bool, display_name: str,
+        ttl_hours: float,
+    ) -> tuple[str, datetime]:
+        """Issue a session token (returned once; only its hash is stored). Returns (token, expires_at)."""
+        token = secrets.token_urlsafe(32)
+        with self.pool.connection() as conn:
+            row = conn.execute(
+                """
+                INSERT INTO user_sessions (token_hash, username, kind, email, email_verified, display_name,
+                                           expires_at)
+                VALUES (%s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s))
+                RETURNING expires_at
+                """,
+                (self.hash_token(token), username, kind, email, email_verified, display_name, ttl_hours * 3600),
+            ).fetchone()
+        return token, row["expires_at"]
+
+    def resolve_session(self, token: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT username, kind, email, email_verified, display_name, expires_at FROM user_sessions "
+                "WHERE token_hash = %s AND revoked_at IS NULL AND expires_at > now()",
+                (self.hash_token(token),),
+            ).fetchone()
+
+    def revoke_session(self, token: str) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "UPDATE user_sessions SET revoked_at = now() WHERE token_hash = %s AND revoked_at IS NULL",
+                (self.hash_token(token),),
+            )
 
     # Console preferences ---------------------------------------------------------------------------------
     def get_preferences(self, username: str) -> dict[str, Any] | None:

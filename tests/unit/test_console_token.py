@@ -1,61 +1,39 @@
-"""The console's automatic sign-in token: issued once, kept across restarts, replaced when it stops working."""
+"""Retiring the console's former automatic sign-in token, and the CLI's username check."""
 
 from __future__ import annotations
 
-import os
-import stat
-from typing import Any
-
 import pytest
 
-from athena.console_token import CONSOLE_ROLE, ensure_console_token, read_token
+from athena import cli
+from athena.console_token import read_token, retire_console_token
 
 
 class FakeTokens:
     def __init__(self) -> None:
-        self.rows: dict[str, dict[str, Any]] = {}
-        self.issued = 0
+        self.revoked: list[str] = []
 
-    def create_token(self, username: str, role: str) -> str:
-        self.issued += 1
-        token = f"token-{self.issued}"
-        self.rows[token] = {"username": username, "role": role}
-        return token
-
-    def resolve_token(self, token: str) -> dict[str, Any] | None:
-        return self.rows.get(token)
+    def revoke_token(self, token: str) -> bool:
+        self.revoked.append(token)
+        return True
 
 
-def test_issues_a_reviewer_token_when_none_exists(tmp_path):
-    store, path = FakeTokens(), tmp_path / "console" / "console.token"
-    assert ensure_console_token(store, path, "owner") is True
-    token = read_token(path)
-    assert store.resolve_token(token) == {"username": "owner", "role": CONSOLE_ROLE}
+def test_revokes_the_token_in_the_file_and_deletes_the_file(tmp_path):
+    path = tmp_path / "console.token"
+    path.write_text("old-console-token\n", encoding="utf-8")
+    store = FakeTokens()
+    assert retire_console_token(store, path) is True
+    assert store.revoked == ["old-console-token"]
+    assert not path.exists()
 
 
-def test_keeps_a_valid_token_across_restarts(tmp_path):
-    store, path = FakeTokens(), tmp_path / "console.token"
-    ensure_console_token(store, path, "owner")
-    first = read_token(path)
-    assert ensure_console_token(store, path, "owner") is False
-    assert read_token(path) == first
-    assert store.issued == 1
-
-
-@pytest.mark.parametrize("change", ["revoked", "renamed"])
-def test_replaces_a_token_that_no_longer_fits(tmp_path, change):
-    store, path = FakeTokens(), tmp_path / "console.token"
-    ensure_console_token(store, path, "owner")
-    old = read_token(path)
-    if change == "revoked":  # for example, the database volume was reset
-        store.rows.clear()
-        username = "owner"
-    else:  # ATHENA_CONSOLE_USERNAME changed
-        username = "someone-else"
-    assert ensure_console_token(store, path, username) is True
-    new = read_token(path)
-    assert new != old
-    assert store.resolve_token(new)["username"] == username
+@pytest.mark.parametrize("content", [None, "", "  \n"])
+def test_missing_or_empty_files_are_a_no_op(tmp_path, content):
+    path = tmp_path / "console.token"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    store = FakeTokens()
+    assert retire_console_token(store, path) is False
+    assert store.revoked == []
 
 
 def test_read_token_treats_missing_and_empty_files_as_absent(tmp_path):
@@ -65,8 +43,11 @@ def test_read_token_treats_missing_and_empty_files_as_absent(tmp_path):
     assert read_token(path) is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
-def test_token_file_is_owner_only(tmp_path):
-    path = tmp_path / "console.token"
-    ensure_console_token(FakeTokens(), path, "owner")
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+@pytest.mark.parametrize("username", ["guest:x", "google:1", "a b"])
+def test_create_token_refuses_reserved_usernames_without_touching_the_database(monkeypatch, capsys, username):
+    def no_database(*args, **kwargs):
+        raise AssertionError("create-token must not open the database for an invalid username")
+
+    monkeypatch.setattr(cli, "create_pool", no_database)
+    assert cli.main(["create-token", "--username", username, "--role", "reviewer"]) == 2
+    assert "invalid --username" in capsys.readouterr().err

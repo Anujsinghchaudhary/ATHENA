@@ -1,4 +1,4 @@
-"""Operational commands: ``python -m athena.cli {migrate,create-token}``."""
+"""Operational commands: ``python -m athena.cli {migrate,create-token,purge-guests}``."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import argparse
 import logging
 import sys
 
+from athena.auth.identity import USERNAME
 from athena.config import Settings, get_settings
-from athena.console_token import ensure_console_token
+from athena.console_token import retire_console_token
 from athena.db import create_pool, migrate
 from athena.logging_setup import configure_logging
 from athena.repository import Repository
@@ -23,7 +24,7 @@ def _migrate(_: argparse.Namespace) -> int:
 
         if ensure_key_file(settings.secrets_key_file):
             log.info("created the encryption key for stored API keys at %s", settings.secrets_key_file)
-    _ensure_console_token(settings)
+    _retire_console_token(settings)
     from athena.memory import ChromaMemory  # imported here: loads the embedding model
 
     count = ChromaMemory(settings).seed_knowledge(settings.knowledge_dir)
@@ -31,18 +32,22 @@ def _migrate(_: argparse.Namespace) -> int:
     return 0
 
 
-def _ensure_console_token(settings: Settings) -> None:
-    """Issue the console's token if it is missing or no longer valid (the console signs in with it)."""
+def _retire_console_token(settings: Settings) -> None:
+    """Revoke the token the console used to sign everyone in with, if it is still on disk."""
     pool = create_pool(settings, min_size=1, max_size=1, name="athena-cli")
     try:
-        issued = ensure_console_token(Repository(pool), settings.console_token_file, settings.console_username)
+        retired = retire_console_token(Repository(pool), settings.console_token_file)
     finally:
         pool.close()
-    if issued:
-        log.info("issued the console token for %s at %s", settings.console_username, settings.console_token_file)
+    if retired:
+        log.info("retired the console's automatic sign-in token")
 
 
 def _create_token(args: argparse.Namespace) -> int:
+    if not USERNAME.fullmatch(args.username):
+        print("invalid --username: use 1-100 letters, digits, '.', '_', '@' or '-', starting with a letter or "
+              "digit", file=sys.stderr)
+        return 2
     pool = create_pool(get_settings(), min_size=1, max_size=1, name="athena-cli")
     try:
         token = Repository(pool).create_token(args.username, args.role)
@@ -50,6 +55,20 @@ def _create_token(args: argparse.Namespace) -> int:
         pool.close()
     # Printed once to stdout for the operator; only its SHA-256 hash is stored.
     print(token)
+    return 0
+
+
+def _purge_guests(_: argparse.Namespace) -> int:
+    from athena.cleanup import purge_guests
+    from athena.memory import ChromaMemory
+
+    settings = get_settings()
+    pool = create_pool(settings, min_size=1, max_size=2, name="athena-cli")
+    try:
+        result = purge_guests(settings, pool, ChromaMemory(settings))
+    finally:
+        pool.close()
+    print(f"purged {result.guests} guests, {result.runs} runs")
     return 0
 
 
@@ -62,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     token.add_argument("--username", required=True)
     token.add_argument("--role", choices=["requester", "reviewer"], required=True)
     token.set_defaults(fn=_create_token)
+    sub.add_parser("purge-guests", help="delete the data of guests whose sessions ended").set_defaults(
+        fn=_purge_guests)
     args = parser.parse_args(argv)
     return int(args.fn(args))
 

@@ -73,9 +73,18 @@ class Settings(BaseSettings):
 
     # UI
     api_url: str = "http://localhost:8000"
-    # The console signs itself in with this account, so people never paste a token (see athena.console_token).
-    console_username: str = Field(default="owner", min_length=1, max_length=100)
+    # Legacy: the console used to sign itself in with the token in this file. The migrate job revokes that token
+    # and deletes the file (see athena.console_token).
     console_token_file: Path = Path("/var/lib/athena-console/console.token")
+
+    # Access: guests, Google sign-in, admins and daily limits on shared models (see athena.auth)
+    google_client_id: str = Field(default="", description="OAuth client ID; ID tokens must carry it as aud.")
+    google_jwks_url: str = "https://www.googleapis.com/oauth2/v3/certs"
+    admin_emails: str = Field(default="", description="Comma-separated verified Google emails that are admins.")
+    guest_daily_runs: int = Field(default=5, ge=0)
+    user_daily_runs: int = Field(default=20, ge=0)
+    session_ttl_hours: float = Field(default=24, gt=0, le=720)
+    guest_retention_hours: float = Field(default=24, ge=0)
 
     # API connections added in the console
     secrets_key: SecretStr | None = Field(
@@ -89,6 +98,10 @@ class Settings(BaseSettings):
         default=None, description="After this tool commits a fresh execution, sleep fault_hold_seconds (test hook)."
     )
     fault_hold_seconds: float = 120.0
+
+    def admin_email_set(self) -> frozenset[str]:
+        """The admin emails, lowercased, without blanks."""
+        return frozenset(part.strip().lower() for part in self.admin_emails.split(",") if part.strip())
 
 
 @lru_cache(maxsize=1)

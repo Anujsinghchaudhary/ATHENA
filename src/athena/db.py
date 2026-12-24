@@ -151,12 +151,35 @@ SCHEMA: list[str] = [
         updated_at timestamptz NOT NULL DEFAULT now()
     )
     """,
-    # The model list shows connections by name, so two with the same name would be indistinguishable.
-    "CREATE UNIQUE INDEX IF NOT EXISTS provider_connections_name_key ON provider_connections (lower(name))",
     # Runs can use a connection: provider is then the connection's preset (groq, ollama, ...).
     "ALTER TABLE runs ADD COLUMN IF NOT EXISTS connection_id uuid REFERENCES provider_connections (id)",
     "ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_provider_check",
     "ALTER TABLE runs ADD CONSTRAINT runs_provider_check CHECK (provider ~ '^[a-z][a-z0-9_]{1,40}$')",
+    # Console sessions: guests (no sign-in) and Google users. Only the SHA-256 of the session token is stored.
+    """
+    CREATE TABLE IF NOT EXISTS user_sessions (
+        token_hash text PRIMARY KEY,
+        username text NOT NULL,
+        kind text NOT NULL CHECK (kind IN ('guest', 'google')),
+        email text,
+        email_verified boolean NOT NULL DEFAULT false,
+        display_name text NOT NULL DEFAULT '',
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        revoked_at timestamptz
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS user_sessions_username_idx ON user_sessions (username)",
+    "CREATE INDEX IF NOT EXISTS user_sessions_kind_expiry_idx ON user_sessions (kind, expires_at)",
+    # Runs on shared models (server providers, shared connections) count against the daily limits.
+    "ALTER TABLE runs ADD COLUMN IF NOT EXISTS shared_model boolean NOT NULL DEFAULT false",
+    "CREATE INDEX IF NOT EXISTS runs_created_by_idx ON runs (created_by, created_at DESC)",
+    # A connection's owner may use it alone; NULL means an admin shared it with everyone.
+    "ALTER TABLE provider_connections ADD COLUMN IF NOT EXISTS owner text",
+    # The model list shows connections by name, so one person's two connections need different names.
+    "DROP INDEX IF EXISTS provider_connections_name_key",
+    ("CREATE UNIQUE INDEX IF NOT EXISTS provider_connections_owner_name_key "
+     "ON provider_connections (coalesce(owner, ''), lower(name))"),
 ]
 
 
