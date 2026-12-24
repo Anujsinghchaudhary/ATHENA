@@ -24,6 +24,12 @@
   --athena-border: rgba(128, 128, 128, 0.25);
   --athena-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.08);
   --athena-shadow-md: 0 2px 6px rgba(0, 0, 0, 0.12), 0 12px 32px rgba(0, 0, 0, 0.14);
+  /* Liquid glass (the chat bar, section 5): a faint tint, a hairline edge, and an inner top rim of light over
+     a soft drop shadow. */
+  --athena-glass-tint: rgba(128, 128, 128, 0.1);
+  --athena-glass-edge: rgba(128, 128, 128, 0.28);
+  --athena-glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), inset 0 -1px 0 rgba(255, 255, 255, 0.05),
+    0 1px 2px rgba(0, 0, 0, 0.06), 0 10px 32px rgba(0, 0, 0, 0.14);
 }
 @supports (background: color-mix(in srgb, red 10%, blue)) {
   :root {
@@ -42,6 +48,8 @@
     --athena-surface: color-mix(in srgb, currentColor 5%, transparent);
     --athena-surface-strong: color-mix(in srgb, currentColor 9%, transparent);
     --athena-border: color-mix(in srgb, currentColor 14%, transparent);
+    --athena-glass-tint: color-mix(in srgb, currentColor 6%, transparent);
+    --athena-glass-edge: color-mix(in srgb, currentColor 16%, transparent);
   }
 }
 
@@ -207,27 +215,79 @@ section[data-testid="stSidebar"] .st-key-history_search [data-baseweb="input"] {
 .st-key-home-hero h2 { letter-spacing: -0.018em; margin-bottom: 0.125rem; }
 .st-key-home-hero [data-testid="stCaptionContainer"] { opacity: 0.7; }
 
-/* The chat input is a raised rounded pill with a layered shadow and a primary focus ring. Streamlit's own
-   secondary-background fill is kept (it is the themed surface); in the dark theme, where shadows barely
-   read, a currentColor hairline carries the edge. */
-.st-key-home-hero [data-testid="stChatInput"] {
+/* Every chat bar (the home composer and the reply bar on the run page) is a liquid glass pill: a translucent
+   tint that blurs and saturates what lies behind it, a thin edge, a top specular highlight and a soft shadow.
+   Streamlit renders it as stChatInput > div (the bordered box with the theme's secondary-background fill) >
+   the textarea. The tint and edges come from currentColor and white, so they read in both themes without
+   theme selectors. The translucent fill sits in the athena-glass layer below; where backdrop-filter is missing,
+   or the reader asks for reduced transparency, Streamlit's opaque fill stays. */
+[data-testid="stChatInput"] > div {
+  isolation: isolate;
   border-radius: 1.75rem;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1), 0 10px 32px rgba(0, 0, 0, 0.14);
-  transition: box-shadow 180ms ease;
+  border-color: var(--athena-glass-edge);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02) 60%);
+  box-shadow: var(--athena-glass-shadow);
+  transition: box-shadow 180ms ease, border-color 180ms ease;
 }
+/* Specular highlight: light caught along the top of the glass, painted under the text. */
+[data-testid="stChatInput"] > div::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(120% 70% at 50% -25%, rgba(255, 255, 255, 0.22), transparent 62%);
+}
+[data-testid="stChatInput"] > div:focus-within {
+  border-color: var(--athena-primary);
+  box-shadow: 0 0 0 3px var(--athena-primary-ring), var(--athena-glass-shadow);
+}
+/* The textarea is clear glass: no fill of its own, and the pill's ring is its focus indicator. */
+[data-testid="stChatInputTextArea"] { background-color: transparent; }
+[data-testid="stChatInputTextArea"]:focus-visible { outline: none; }
+[data-testid="stChatInput"] button { border-radius: 999px; }
+
+/* On the home page the composer is the hero: a taller pill. */
 .st-key-home-hero [data-testid="stChatInput"] > div {
-  border-radius: 1.75rem;
-  border-color: var(--athena-border);
   min-height: 3.5rem;
   padding-left: 0.5rem;
 }
-.st-key-home-hero [data-testid="stChatInput"]:focus-within {
-  box-shadow: 0 0 0 3px var(--athena-primary-ring), 0 10px 32px rgba(0, 0, 0, 0.16);
+
+/* The translucent fills. They are !important inside a cascade layer so they win over Streamlit's own fill, and
+   revert-layer can hand that opaque fill back when the reader asks for reduced transparency. */
+@layer athena-glass {
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    [data-testid="stChatInput"] > div {
+      background-color: var(--athena-glass-tint) !important;
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      backdrop-filter: blur(20px) saturate(180%);
+    }
+    /* The bar at the foot of the run page drops its solid page-colored band so the conversation scrolls
+       behind the glass; a softly faded blur keeps the text under the pill from reading as clutter. */
+    [data-testid="stBottom"] > div { background-color: transparent !important; }
+    [data-testid="stBottom"] > div::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      -webkit-backdrop-filter: blur(14px);
+      backdrop-filter: blur(14px);
+      -webkit-mask-image: linear-gradient(to bottom, transparent, #000 1.5rem);
+      mask-image: linear-gradient(to bottom, transparent, #000 1.5rem);
+    }
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    [data-testid="stChatInput"] > div,
+    [data-testid="stBottom"] > div {
+      background-color: revert-layer !important;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    [data-testid="stBottom"] > div::before { display: none; }
+  }
 }
-.st-key-home-hero [data-testid="stChatInput"]:focus-within > div { border-color: var(--athena-primary); }
-.st-key-home-hero [data-testid="stChatInput"] button { border-radius: 999px; }
-/* The pill's ring is the focus indicator, so the textarea inside does not draw a second box. */
-[data-testid="stChatInputTextArea"]:focus-visible { outline: none; }
 
 /* The controls under the composer are a tidy chip row. */
 .st-key-composer-bar { padding-top: 0.125rem; }
