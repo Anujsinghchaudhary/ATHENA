@@ -10,7 +10,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from athena.config import Settings
-from athena.graph import GraphDeps, compile_graph, initial_state, recursion_limit
+from athena.graph import (
+    GraphDeps,
+    compile_graph,
+    follow_up_input,
+    initial_state,
+    recursion_limit,
+)
 from athena.models import CompletionRequest, CompletionResponse, ToolCall
 from athena.tools import InMemoryToolExecutor
 from tests.support.scenario import FakeMemory, FakeSearch
@@ -74,6 +80,12 @@ class GraphHarness:
             self.config,
             durability="sync",
         )
+        return self.state()
+
+    def follow_up(self, message: str, followup_id: str = "f1") -> dict[str, Any]:
+        """The requester replies to the finished run (as athena.runner does)."""
+        self.graph.invoke(follow_up_input(self.state(), followup_id=followup_id, message=message), self.config,
+                          durability="sync")
         return self.state()
 
     def state(self) -> dict[str, Any]:

@@ -276,8 +276,10 @@ HISTORY_GROUPS = ("Today", "Yesterday", "Previous 7 days", "Previous 30 days", "
 def conversation(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Split a run's audit events into chat turns.
 
-    Assistant turns hold the agents' steps and end when the run asks for a review (``escalation``). Each reviewer
-    decision becomes a user turn. The task itself is the first user message and is not an event here.
+    Assistant turns hold the agents' steps and end when the run asks for a review (``escalation``) or finishes
+    (``answer``, the final answer of that part of the conversation). Each reviewer decision becomes a user turn
+    (``kind`` "decision"), and so does each reply to a finished run (``kind`` "reply"). The task itself is the first
+    user message and is not an event here.
     """
     turns: list[dict[str, Any]] = []
     current: dict[str, Any] = {"role": "assistant", "events": [], "escalation": None}
@@ -289,13 +291,15 @@ def conversation(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             current["escalation"] = event.get("data") or {}
             turns.append(current)
             current = {"role": "assistant", "events": [], "escalation": None}
-        elif name == "approval_decided":
+        elif name in ("approval_decided", "follow_up_added"):
             if current["events"]:
                 turns.append(current)
                 current = {"role": "assistant", "events": [], "escalation": None}
-            turns.append({"role": "user", "actor": event.get("actor", ""), "ts": event.get("ts"),
-                          "data": event.get("data") or {}})
+            turns.append({"role": "user", "kind": "decision" if name == "approval_decided" else "reply",
+                          "actor": event.get("actor", ""), "ts": event.get("ts"), "data": event.get("data") or {}})
         else:
+            if name in ("run_completed", "run_rejected") and (event.get("data") or {}).get("final_answer"):
+                current["answer"] = event["data"]["final_answer"]  # a later re-sync repeats the same answer
             current["events"].append(event)
     if current["events"] or not turns:
         turns.append(current)

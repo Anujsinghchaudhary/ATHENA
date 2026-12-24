@@ -30,10 +30,18 @@ class QuotaExceeded(Exception):
         self.used = used
 
 
+# Runs and replies on shared models today. Takes the username twice.
 _COUNT_SHARED_TODAY = (
-    "SELECT count(*) AS n FROM runs WHERE created_by = %s AND shared_model "
-    "AND created_at >= date_trunc('day', now(), 'UTC')"
+    "SELECT (SELECT count(*) FROM runs WHERE created_by = %s AND shared_model "
+    "AND created_at >= date_trunc('day', now(), 'UTC')) + "
+    "(SELECT count(*) FROM run_messages m JOIN runs r ON r.id = m.run_id WHERE m.created_by = %s AND r.shared_model "
+    "AND m.created_at >= date_trunc('day', now(), 'UTC')) AS n"
 )
+REPLYABLE_STATUSES = ("completed", "rejected")
+
+
+class ReplyConflict(Exception):
+    """The run is still working or waiting for a review, so it cannot take a reply yet."""
 
 
 class Repository:
@@ -76,7 +84,7 @@ class Repository:
                     ).fetchone()
                     if existing is not None:
                         return existing, False
-                used = int(conn.execute(_COUNT_SHARED_TODAY, (created_by,)).fetchone()["n"])
+                used = int(conn.execute(_COUNT_SHARED_TODAY, (created_by, created_by)).fetchone()["n"])
                 if used >= daily_limit:
                     raise QuotaExceeded(daily_limit, used)
             row = conn.execute(
@@ -96,9 +104,48 @@ class Repository:
             assert existing is not None
             return existing, False
 
+    def add_reply(self, *, run_id: str, created_by: str, message: str, daily_limit: int | None) -> dict[str, Any]:
+        """Record the requester's reply to a finished run and queue the run again, in one transaction.
+
+        A reply on a shared model counts against the daily limit like a new run. Raises ``ReplyConflict`` while the
+        run is not finished (so two replies cannot race) and ``QuotaExceeded``.
+        """
+        with self.pool.connection() as conn, conn.transaction():
+            run = conn.execute("SELECT * FROM runs WHERE id = %s FOR UPDATE", (run_id,)).fetchone()
+            if run is None:
+                raise KeyError(run_id)
+            if run["status"] not in REPLYABLE_STATUSES:
+                raise ReplyConflict(f"run {run_id} is {run['status']}")
+            if run["shared_model"] and daily_limit is not None:
+                conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                             (f"athena-quota:{created_by}",))
+                used = int(conn.execute(_COUNT_SHARED_TODAY, (created_by, created_by)).fetchone()["n"])
+                if used >= daily_limit:
+                    raise QuotaExceeded(daily_limit, used)
+            reply = conn.execute(
+                "INSERT INTO run_messages (run_id, created_by, message) VALUES (%s, %s, %s) RETURNING *",
+                (run_id, created_by, message),
+            ).fetchone()
+            conn.execute("UPDATE runs SET status = 'queued', error = NULL, updated_at = now() WHERE id = %s",
+                         (run_id,))
+            self._audit(conn, run_id, f"user:{created_by}", "follow_up_added",
+                        {"reply_id": reply["id"], "message": message})
+            return reply
+
+    def pending_reply(self, run_id: str) -> dict[str, Any] | None:
+        with self.pool.connection() as conn:
+            return conn.execute(
+                "SELECT * FROM run_messages WHERE run_id = %s AND applied_at IS NULL ORDER BY id DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+
+    def mark_reply_applied(self, reply_id: int) -> None:
+        with self.pool.connection() as conn:
+            conn.execute("UPDATE run_messages SET applied_at = coalesce(applied_at, now()) WHERE id = %s", (reply_id,))
+
     def count_shared_runs_today(self, username: str) -> int:
         with self.pool.connection() as conn:
-            return int(conn.execute(_COUNT_SHARED_TODAY, (username,)).fetchone()["n"])
+            return int(conn.execute(_COUNT_SHARED_TODAY, (username, username)).fetchone()["n"])
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self.pool.connection() as conn:

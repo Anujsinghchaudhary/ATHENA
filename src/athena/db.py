@@ -193,6 +193,19 @@ SCHEMA: list[str] = [
     "DROP INDEX IF EXISTS provider_connections_name_key",
     ("CREATE UNIQUE INDEX IF NOT EXISTS provider_connections_owner_name_key "
      "ON provider_connections (coalesce(owner, ''), lower(name))"),
+    # Replies to a finished run: the run continues as one conversation (athena.runner applies them).
+    """
+    CREATE TABLE IF NOT EXISTS run_messages (
+        id bigserial PRIMARY KEY,
+        run_id uuid NOT NULL REFERENCES runs (id),
+        created_by text NOT NULL,
+        message text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        applied_at timestamptz
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS run_messages_run_idx ON run_messages (run_id, id)",
+    "CREATE INDEX IF NOT EXISTS run_messages_created_by_idx ON run_messages (created_by, created_at)",
 ]
 
 

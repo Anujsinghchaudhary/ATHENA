@@ -76,15 +76,20 @@ if st.session_state.get("agent_map_open", False):
 # Conversation --------------------------------------------------------------------------------------------
 chat.user_message(detail["task"], caption=f"{requester} · {when(detail['created_at'], prefs)}")
 turns = fmt.conversation(detail["events"])
+finished = status in ("completed", "rejected", "failed")
 for index, turn in enumerate(turns):
     if turn["role"] == "user":
-        chat.decision_message(turn, prefs)
+        if turn.get("kind") == "reply":
+            chat.user_message(turn["data"].get("message", ""), caption=f"{requester} · {when(turn.get('ts'), prefs)}")
+        else:
+            chat.decision_message(turn, prefs)
         continue
     last = index == len(turns) - 1
-    if not turn["events"] and not turn.get("escalation") and not (last and status in fmt.ACTIVE):
-        continue
-    chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE, position=index)
-if status in ("completed", "rejected", "failed"):
+    if turn["events"] or turn.get("escalation") or (last and status in fmt.ACTIVE):
+        chat.assistant_turn(turn, prefs, working=last and status in fmt.ACTIVE, position=index)
+    if turn.get("answer") and not (last and finished):  # the last answer comes from the run itself, below
+        chat.answer_message(turn["answer"])
+if finished:
     chat.final_message(detail)
 
 
@@ -159,6 +164,29 @@ if escalation:
                     st.button("Reject", key="reject", icon=":material/close:", on_click=submit, args=("reject",))
         else:
             st.info("Only the person who started this run or an admin can approve or reject.", icon=":material/lock:")
+
+
+# Reply: the conversation continues with the same model ---------------------------------------------------
+def send_reply(text: str) -> None:
+    try:
+        with session.api() as client:
+            client.reply(run_id, text)
+    except ApiError as exc:
+        if exc.status == 409:
+            st.warning("ATHENA is still working on this run. Reply when it has finished.", icon=":material/schedule:")
+        else:
+            session.handle_api_error(exc)
+        return
+    session.refresh_user()  # a reply on a shared model uses one of today's free runs
+    st.rerun()
+
+
+if status in ("completed", "rejected") and detail["created_by"] == session.user()["username"]:
+    reply_text = st.chat_input("Reply to ATHENA", key="reply", max_chars=4000)
+    if reply_text:
+        text = reply_text if isinstance(reply_text, str) else reply_text.text
+        if text.strip():
+            send_reply(text.strip())
 
 
 # Live updates while the agents work ---------------------------------------------------------------------

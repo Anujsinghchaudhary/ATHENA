@@ -51,7 +51,13 @@ from athena.logging_setup import configure_logging
 from athena.preferences import UserPreferences
 from athena.providers import refs
 from athena.queue import enqueue_advance, make_celery
-from athena.repository import RUN_STATUSES, DecisionConflict, QuotaExceeded, Repository
+from athena.repository import (
+    RUN_STATUSES,
+    DecisionConflict,
+    QuotaExceeded,
+    ReplyConflict,
+    Repository,
+)
 from athena.runner import provider_model
 from athena.tracing import get_tracer, init_tracing, run_context
 
@@ -147,6 +153,12 @@ class DecisionIn(BaseModel):
     escalation_id: str = Field(min_length=1, max_length=100)
     decision: Literal["approve", "reject"]
     comment: str = Field(default="", max_length=2000)
+
+
+class ReplyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=4000)
 
 
 class GoogleSignIn(BaseModel):
@@ -615,3 +627,37 @@ def decide(run_id: uuid.UUID, body: DecisionIn, request: Request, user: User) ->
         "reviewer": decision["reviewer"],
         "status": "queued",
     }
+
+
+@app.post("/runs/{run_id}/messages", status_code=status.HTTP_202_ACCEPTED)
+def reply(run_id: uuid.UUID, body: ReplyIn, request: Request, user: User) -> dict[str, Any]:
+    """Reply to a finished run: the agents continue the same conversation with the run's model.
+
+    Only the run's creator may reply. On a shared model a reply counts against the daily limit like a new run.
+    409 while the run is still working or waiting for a review.
+    """
+    st = state(request)
+    run = _visible_run(st.repo, str(run_id), user)
+    if run["created_by"] != user.username:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "only the person who started this run can reply to it")
+    message = body.message.strip()
+    if not message or len(message) > st.settings.max_task_chars:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"a reply needs 1 to {st.settings.max_task_chars} characters")
+    try:
+        added = st.repo.add_reply(run_id=str(run_id), created_by=user.username, message=message,
+                                  daily_limit=access.daily_limit(user, st.settings))
+    except KeyError as exc:
+        raise _not_found("run") from exc
+    except ReplyConflict as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "the run is still working or waiting for a review; reply when it has finished") from exc
+    except QuotaExceeded as exc:
+        raise _quota_error(st, user, exc) from exc
+    try:
+        enqueue_advance(st.celery, str(run_id), f"reply:{added['id']}")
+    except Exception as exc:  # noqa: BLE001 - the reply is recorded and the run queued; worker recovery picks it up
+        log.exception("could not enqueue the reply to run %s", run_id)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "reply recorded but could not be queued; it will run when a worker restarts") from exc
+    return {"run_id": str(run_id), "reply_id": added["id"], "status": "queued"}

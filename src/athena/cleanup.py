@@ -27,7 +27,8 @@ log = logging.getLogger(__name__)
 
 ACTIVE_STATUSES = ("queued", "running")
 # Child tables keyed by run_id, deleted before the runs themselves (foreign keys).
-_RUN_TABLES = ("escalation_decisions", "tool_executions", "task_executions", "tickets", "notifications")
+_RUN_TABLES = ("escalation_decisions", "tool_executions", "task_executions", "tickets", "notifications",
+               "run_messages")
 
 # A session ended at revoked_at when it was revoked, else at expires_at (least() ignores NULLs).
 _GONE_GUESTS = """

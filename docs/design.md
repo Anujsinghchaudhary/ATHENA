@@ -213,6 +213,13 @@ transaction (and checks the idempotency key again under the lock), so concurrent
 the limit: 429 with `Retry-After` until 00:00 UTC. Approving a `step_limit` or `invalid_tool_calls` escalation on a
 shared-model run grants more LLM calls, so for limited users only an admin may approve those (403).
 
+**Replies.** `POST /runs/{id}/messages` stores the creator's reply in `run_messages` and queues the finished run
+again, in one transaction (409 unless the run is completed or rejected, so two replies cannot race). The worker
+continues the same LangGraph thread from START with `follow_up_input`: every tool call without a result (the
+`finish` call, a delegation a rejection stopped) gets one, the reply becomes a new user turn, and the step budget
+restarts from the steps used. The reply's id is stored in the state (`followup_id`), so a redelivered task never
+applies a reply twice. A reply on a shared model counts against the daily limit.
+
 **Guest cleanup.** `athena.cleanup.purge_guests` runs hourly (Celery beat inside the worker) and on demand
 (`python -m athena.cli purge-guests`). A guest whose last session ended more than `ATHENA_GUEST_RETENTION_HOURS`
 (24) ago and who has no queued or running run loses everything: runs and their ledgers, decisions, audit events,

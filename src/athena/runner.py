@@ -13,7 +13,13 @@ from langgraph.types import Command
 from athena.config import ProviderName, Settings
 from athena.connections.store import ConnectionStore
 from athena.db import create_pool, run_lock
-from athena.graph import GraphDeps, compile_graph, initial_state, recursion_limit
+from athena.graph import (
+    GraphDeps,
+    compile_graph,
+    follow_up_input,
+    initial_state,
+    recursion_limit,
+)
 from athena.memory import ChromaMemory
 from athena.providers import (
     LLMProvider,
@@ -162,9 +168,18 @@ class RunAdvancer:
                 "next": list(snapshot.next),
             }
         else:
-            self._mark_finished(run_id, snapshot.values)
-            self.repo.task_done(key, snapshot.values.get("status", "completed"))
-            return "synced"
+            reply = self.repo.pending_reply(run_id)
+            if reply is None or snapshot.values.get("followup_id") == str(reply["id"]):
+                # Nothing to do, or the reply already ran to the end before a crash: sync the read model.
+                if reply is not None:
+                    self.repo.mark_reply_applied(reply["id"])
+                self._mark_finished(run_id, snapshot.values)
+                self.repo.task_done(key, snapshot.values.get("status", "completed"))
+                return "synced"
+            # The requester replied to the finished conversation: continue it. The reply id in the state makes
+            # this idempotent; a crash after this point resumes through ``snapshot.next`` above.
+            graph_input = follow_up_input(snapshot.values, followup_id=str(reply["id"]), message=reply["message"])
+            event, data = "follow_up_started", {"reply_id": reply["id"], "trigger": trigger}
 
         self.repo.update_run(run_id, status="running", pending_escalation=None)
         self.repo.audit(run_id, WORKER_ACTOR, event, data)
@@ -181,6 +196,8 @@ class RunAdvancer:
         if decision is not None:
             self.repo.mark_decision_applied(decision["escalation_id"])
         snapshot = self.graph.get_state(config)
+        if snapshot.values.get("followup_id") and not snapshot.next:
+            self.repo.mark_reply_applied(int(snapshot.values["followup_id"]))
         if snapshot.interrupts:
             self._mark_awaiting(run_id, snapshot.interrupts[0].value, snapshot.values, announce=True)
             outcome = "awaiting_approval"

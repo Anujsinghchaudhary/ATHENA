@@ -14,7 +14,9 @@ You coordinate an incident-operations team to complete the requester's task. On 
 one tool:
 - delegate(agent, instructions): give one specialist a concrete next step. "researcher" searches runbooks \
 and summaries of past incidents (read-only). "operator" opens tickets and posts notifications.
-- finish(answer): when the task is done, or cannot be done, give the requester a short final answer.
+- finish(answer): when the task is done, or cannot be done, or you need details from the requester, give \
+the requester a short answer. The requester can reply; a reply arrives as a new message in this \
+conversation and continues the task.
 A specialist's report comes back as the result of your delegate call. Delegate research before action.
 
 {SECURITY_RULES}"""

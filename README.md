@@ -189,7 +189,9 @@ The console is laid out like ChatGPT: each run is a conversation with the agents
   task, then ATHENA's turns (a collapsed list of steps, the specialist's report, and a card with an indigo edge for
   each proposed action with every argument), your decisions, and the final answer. Messages fade in as they
   appear; with the OS setting "reduce motion" nothing animates. When a run needs a decision, its creator (or an
-  admin) gets an amber review card with Approve and Reject, with a confirmation step by default. The **Agent map** button in the run's header shows
+  admin) gets an amber review card with Approve and Reject, with a confirmation step by default. When a run has
+  finished, a **Reply to ATHENA** box lets its creator answer (for example when ATHENA asked a question): the agents
+  continue the same conversation with the same model, and earlier actions do not run again. The **Agent map** button in the run's header shows
   a live mind map of the agents: the agent working now glows with its name and current task, and the panel
   estimates when the run will finish (see [docs/ui.md](docs/ui.md#agent-map)).
 * **Settings** (account menu) has four tabs: **API connections** (below); **Preferences** (auto-refresh, relative
@@ -246,7 +248,8 @@ Sessions: `POST /auth/guest` (no auth; a guest session token, returned once), `P
 `{"id_token": ...}`; 503 while Google sign-in is not configured, 401 for an invalid or expired ID token) and
 `DELETE /auth/session` (sign out). Other endpoints: `GET /runs` (your runs; admins get everyone's unless they pass
 `mine=true`), `GET /runs/{id}` (escalation, tool ledger, audit timeline), `POST /runs/{id}/decision` (the run's
-creator or an admin), `GET /me` (who you are, your access and `quota`) and `PUT /me/preferences` (console
+creator or an admin), `POST /runs/{id}/messages` (`{"message": ...}`: the creator replies to a finished run, which
+continues the conversation; 409 while it is working or paused; counts like a run on shared models), `GET /me` (who you are, your access and `quota`) and `PUT /me/preferences` (console
 preferences), `GET /config` (non-secret server settings), `GET /models` (every model you can run on, each with
 `shared`), `GET /providers` (the provider presets, with `admin_only`) and `GET /connections` (yours; admins also
 get the shared ones). Anyone can manage their own connections: `POST /connections/test` (Verify without saving),
@@ -263,7 +266,7 @@ All checks run with the stack up (`docker compose up -d --build --wait`) and use
 
 | Check | Command | What it asserts |
 | --- | --- | --- |
-| Everything | `uv run pytest` | All checks below, the console tests and unit tests (283 tests) |
+| Everything | `uv run pytest` | All checks below, the console tests and unit tests (289 tests) |
 | Crash-resume | `uv run pytest tests/integration/test_crash_resume.py` | A worker is SIGKILLed after `create_ticket` committed and before the checkpoint; after restart the run resumes from the last checkpoint (new checkpoint's parent is the pre-crash one), each tool has exactly one committed execution, `create_ticket` was served from the ledger, no LLM step ran twice |
 | Escalation | `uv run pytest tests/integration/test_escalation.py` | Two runs pause for approval; `docker compose down` + `up`; still paused with the same escalation; open each from the sidebar and approve one and reject the other with the console's buttons (`AppTest`), which call the API; approved run completes with one ticket and one notification, rejected run stops with none; second decision gets 409; auth enforced, and another user's run answers 404 |
 | Console | `uv run pytest tests/integration/test_console.py` | Through the Streamlit app (`AppTest`) against the live API: a visitor lands on the home page as a guest, starts the sample run and approves it; bad tokens are refused, a pasted token signs in and sign-out returns to a new guest; the Google buttons appear only with a complete `[auth]` configuration; a task sent from the composer (or the suggestion) starts a run with the chosen provider and step budget, which appears in the sidebar history and pauses for review; users see and decide only their own runs (a link to another's run shows Not found); sidebar search filters the history; preferences save per user and apply on the next sign-in; one-click decisions when confirmation is off; the run page's Agent map shows who is working and the estimated finish, and marks Human review as waiting while a run is paused; Settings shows the server configuration but no secrets; invalid preferences and step budgets get 422 |
