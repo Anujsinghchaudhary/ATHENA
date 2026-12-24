@@ -1,0 +1,19 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Supervisor prompt: answer build/demo requests with one self-contained html block (inline CSS/JS, no external URLs). Docs: docs/ui.md, docs/threat-model.md (LLM10 / 2025 LLM05), README console section and test count.",
+  "status": "completed",
+  "steps": [
+    "Edit src/athena/graph/prompts.py SUPERVISOR (first line unchanged, so replay matching is unaffected); no new tools, approval gates unchanged",
+    "Unit test that the prompt keeps its first line and carries the self-contained html instruction",
+    "Docs updates; README test count"
+  ],
+  "acceptance_criteria": [
+    "Full suite passes with no new failures; provider parity and replay unaffected"
+  ],
+  "verification": [
+    "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest -p no:cacheprovider -q --timeout 300"
+  ],
+  "blocked_reason": null,
+  "findings": "Prompt lives in src/athena/graph/prompts.py (not nodes.py). Added four lines to SUPERVISOR after 'Delegate research before action.': build/demo requests -> one self-contained ```html block in the finish answer, inline CSS and JavaScript, no external URLs, CDNs or network calls, short explanation, no specialist needed. tests/unit/test_prompts.py (3 tests, RED before the edit). The replay matcher (providers/replay.py) keys only on the system prompt's first line, so cassettes still replay; cassettes were NOT re-synthesized (their recorded request bodies hold the old supervisor text, same as before for any prompt edit). CONCURRENCY: another session (task-skills-custom-agents) edited prompts.py at the same time (profile_section/system_prompt); the file now holds both changes, verified by reading it back. Docs: docs/ui.md new '## Live preview' section + Layout row + principle 3 + Implementation row; docs/threat-model.md LLM10 (2025 LLM05) now describes the sandbox, CSP, escaping, limits and how it was checked; README console bullet + checks count 439 -> 596."
+}

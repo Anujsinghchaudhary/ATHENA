@@ -1,0 +1,23 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Backend: image validation and normalization (src/athena/images.py), owner-scoped storage in an attachments table, optional images on create-run and reply, the attachment download endpoint and body size limit.",
+  "status": "completed",
+  "steps": [
+    "TDD: tests/unit/test_images.py first and confirm it fails",
+    "Pin pillow; ATHENA_IMAGE_* settings in config.py and .env.example",
+    "images.normalize_image: magic-byte sniffing, byte and pixel caps before decode, verify then reopen, exif_transpose, downscale, re-encode (PNG/JPEG) without metadata, ImageRejected codes",
+    "attachments table (run_id and message_id FKs ON DELETE CASCADE) and repository methods; message and attachments in one transaction",
+    "API: images on RunCreate and ReplyIn, 422 model_does_not_support_images, GET /runs/{run_id}/attachments/{attachment_id}, attachment metadata in run detail and audit events, 413 body limit, validation errors without echoed input"
+  ],
+  "acceptance_criteria": [
+    "Formats accepted, EXIF removed, rotation applied, aspect ratio kept, size/bomb/SVG/HEIC/truncated/text rejected",
+    "Owner fetch 200 with nosniff/inline/private headers; other guest and other user 404; non-vision 422; oversized 413; cascade delete"
+  ],
+  "verification": [
+    "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest tests/unit/test_images.py -p no:cacheprovider -q",
+    "integration: tests/integration/test_images_api.py against the rebuilt stack"
+  ],
+  "blocked_reason": null,
+  "findings": "RED confirmed (ModuleNotFoundError athena.images) before implementing; tests/unit/test_images.py has 37 cases. pillow==13.0.0 was already a transitive dependency (streamlit); pinned directly and uv lock added 2 lines. Pillow raises DecompressionBombError inside Image.open for very large headers, so it maps to image_too_many_pixels as well. Deviations: settings also go into docker-compose.yml x-athena-env (Compose lists variables explicitly); config.IMAGE_MAX_BYTES_CEILING bounds the Pydantic max_length; attachments has message_id FK ON DELETE CASCADE (cleanup deletes run_messages before runs) and a position column; the download endpoint uses the run visibility rule (creator or admin), so admins can open images like the rest of the run; added a RequestValidationError handler that drops FastAPI's echoed input from every 422 (no existing test relied on it); BodySizeLimit ASGI middleware (413 by Content-Length, chunked bodies counted); image errors are detail {code, message}, client._detail reads message. Auto with images picks among vision models. No per-minute rate limiter exists in the project; only the daily limits apply (documented as residual risk). Integration RED was not run against the old stack (it would 422 on the unknown images field)."
+}

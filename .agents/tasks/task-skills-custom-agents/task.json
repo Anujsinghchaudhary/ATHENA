@@ -1,0 +1,22 @@
+{
+  "task_id": "task-skills-custom-agents",
+  "task_description": "Add a Skills & Agents area to the ATHENA console: install skills (SKILL.md) from GitHub or by upload, build custom agents from scratch and save them in ATHENA's memory (PostgreSQL, per user), and an Agent dropdown in the composer bar beside reasoning effort that lists saved agents and all installed skills and applies the choice to the new run.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null,
+  "review": {
+    "v1": "2026-12-24-194517-review.md: NEEDS_CHANGES (7 issues, addressed by follow-up coder)",
+    "v2": "2026-12-24-200917-review.md: APPROVED",
+    "open_non_blocking": [
+      "Reinstalling a longer same-name skill can push an existing agent over the 48,000-char run cap; runs with it then get a 422 (message is accurate).",
+      "Shorthand, www.github.com and upper-case-host installs store a source_url that fmt.skill_source_link rejects, so no Source link is shown.",
+      "POST /skills/github has no rate limit (documented in docs/threat-model.md; the codebase has no rate limiting anywhere)."
+    ]
+  },
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "Orchestrator re-ran: uv run pytest tests/unit = 553 passed, 1 skipped (POSIX); uv run pytest tests/integration/test_skills_agents.py = 4 passed against the rebuilt stack; ruff 21 errors = 20 baseline + 1 ISC004 in another agent's untracked tests/unit/test_preview_panel.py, none in files this task touched. Coder reported full suite 611 passed, 1 skipped. Tests exercise the real code paths: API CRUD/ownership/limits, GitHub URL refusal, run snapshot in runs.agent_profile, replay run reaching awaiting_approval (proves prompt first line unchanged), graph test asserting every CompletionRequest.system carries the profile, AppTest flows for upload, builder, edit, view, composer Agent dropdown and run creation."
+  }
+}

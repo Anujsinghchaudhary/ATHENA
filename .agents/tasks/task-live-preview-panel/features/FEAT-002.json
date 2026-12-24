@@ -1,0 +1,21 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "The preview panel beside the chat on the run page: src/athena/ui/preview_panel.py, the two-column layout in views/run.py, and its styling in assets/chat.css.",
+  "status": "completed",
+  "steps": [
+    "render_preview_panel(artifacts): selectbox (key preview_artifact) when there are several, latest by default; tabs Preview and Code; Preview runs web artifacts through components.v1.html(build_sandbox_document(...)); code artifacts and too-large ones show a message; Code tab shows st.code and a download button; Reload button remounts the frame",
+    "views/run.py: st.columns([3, 2], gap='medium') with conversation and review left, panel right, only when artifacts exist; chat_input key reply stays outside the columns; the panel lives in the page body so watch() reruns refresh it",
+    "chat.css: wider main column only when the panel is present; panel styling matching the code cards"
+  ],
+  "acceptance_criteria": [
+    "An html answer gives two columns, the Preview/Code tabs and a sandboxed iframe; plain text keeps the single-column layout; chat_input key reply still exists",
+    "AppTest tests in tests/unit pass; browser check shows the script runs and fetch, parent access, top navigation and popups are blocked"
+  ],
+  "verification": [
+    "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest tests/unit -p no:cacheprovider -q",
+    "uv run --with playwright==1.66.1 python .scratch/preview_sandbox_check.py"
+  ],
+  "blocked_reason": null,
+  "findings": "Streamlit 1.69 components.v1.html exists (srcdoc iframe; frontend IFrameUtil sandbox includes allow-same-origin allow-scripts), hence the nested strict iframe. In AppTest the component is at.get('iframe')[i].proto.srcdoc. Panel: keyed container preview-panel, header preview-bar (Live preview + Reload key preview-reload, counter in session_state preview_reload -> '<!-- reload n -->' in the outer doc), selectbox key preview_artifact with labels '<title> · reply <n>' (dedup ' (2)'); _choose resets the choice to the newest when (scope=run_id, labels) changes, otherwise keeps the reader's pick. Download .html only for web artifacts (key preview-download). run.py: artifacts computed from preview.model_replies(detail, turns) right after fmt.conversation; columns only when artifacts exist, otherwise contextlib.nullcontext() so the DOM is unchanged; the review block is also inside the conversation column; chat_input stays top level; the page already reruns fully from the watch() fragment, so the panel updates live. chat.css section 7: .stMainBlockContainer:has(.st-key-preview-panel) max-width 92rem; sticky stColumn (top 3.75rem); frame height clamp(16rem, 100vh - 27.5rem, 40rem) with the element container's fixed 'flex: 0 0 560px' overridden, so the sticky panel is never cut off at the bottom of a long chat (run pages auto-scroll to the bottom). Code tab keeps Streamlit's themed st.code (no black override, so token colors stay readable in light theme). TESTS: tests/unit/test_preview_panel.py (10 AppTests; run-page tests use AppTest.from_file(views/run.py) with a fake session.api, no stack), RED before implementing. tests/integration/test_console.py: one assertion that a plain answer has no iframe. BROWSER: Playwright is NOT a project dependency and was not added; it was run ad hoc (uv run --with playwright==1.66.1, Chrome already installed) against a local Streamlit page (.scratch/preview_page.py on :8503, git-ignored). .scratch/preview_sandbox_check.py results: script ran, origin 'null', window.parent.document / top.location.href / localStorage / document.cookie -> SecurityError, window.open -> null and no page opened, top navigation -> SecurityError and console URL unchanged, form.submit() did not navigate or send, fetch -> TypeError, WebSocket and external image blocked by CSP (requestfailed reason 'csp', no response from example.com), self-navigation of the inner frame to https://example.com blocked by the outer frame-src (default-src 'none'), the demo counter button works inside the sandbox, panel stays at y=56px while scrolling. Screenshots: .scratch/preview/{dark,light}-demo.png, -demo-scrolled.png, dark-probe.png."
+}

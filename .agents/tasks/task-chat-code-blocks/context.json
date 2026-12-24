@@ -1,0 +1,25 @@
+{
+  "project_type": "ATHENA: LangGraph multi-agent incident-ops system (FastAPI + Celery + PostgreSQL + Redis + ChromaDB + Jaeger) with a Streamlit 1.69 console styled like ChatGPT",
+  "language": "Python 3.14",
+  "build_system": "uv for local tooling (.venv); Docker Compose stack (image athena:local, source baked into the image). After UI changes: docker compose up -d --build --wait ui",
+  "test_framework": "pytest. Unit tests in tests/unit (format.py helpers tested in tests/unit/test_console_format.py). Console integration tests use Streamlit AppTest in tests/integration/test_console.py and need the Compose stack (currently up and healthy).",
+  "build_command": "docker compose up -d --build --wait ui",
+  "test_command": "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest -p no:cacheprovider -q --timeout 300",
+  "verification_instructions": "1) Lint: uvx ruff@latest check src tests --select E,F,W,B,UP,I --ignore E501 --target-version py314. 2) Unit tests: .venv\\Scripts\\python.exe -m pytest tests/unit -q. 3) Full suite incl. integration (stack must be healthy: docker compose ps). 4) Optional visual check: rebuild ui service and take a Playwright screenshot of a run page in dark and light (see .scratch/chat_shots.py pattern; uv run --with playwright==1.66.1 python .scratch/<script>.py <token>).",
+  "snapshot_or_generated_files": "docs/screenshots/*.png are checked-in screenshots; not required to regenerate for this task.",
+  "setup_instructions": "Stack is already running. Use .venv\\Scripts\\python.exe directly.",
+  "environment_constraints": "Windows 11, PowerShell 5.1: no && chaining, write files with fs_write/str_replace, set $env:PYTHONIOENCODING='utf-8'. The working tree has UNCOMMITTED user edits in README.md, src/athena/ui/assets/chat.css, src/athena/ui/chat.py, src/athena/ui/views/run.py, tests/integration/test_console.py, tests/integration/test_escalation.py and untracked src/athena/ui/review.py, tests/unit/test_review_prompt.py, .worktrees/. Preserve them: make targeted str_replace edits only, never git checkout/reset/stash, do not commit. Do not touch .worktrees/. No JS build toolchain: styling is CSS in src/athena/ui/assets/chat.css (injected by app.py). Streamlit 1.69 exposes no theme CSS variables.",
+  "contribution_requirements": "Conventional commits, but do NOT commit in this task (user has uncommitted work mixed in the same files). README mentions test count in the checks table; update it if the total changes.",
+  "key_patterns": "Untrusted text rule (chat.py docstring): user/model/tool text renders only via st.text, st.code or st.json, never st.markdown/HTML with user content. format.py holds PURE helpers (no Streamlit import) that are unit tested. Keyed containers emit st-key-<key> CSS classes that chat.css targets; data-testid selectors are used too (st.code renders data-testid=stCode with a copy button). Model prose appears in chat.assistant_turn (_last_report -> st.text), chat.answer_message (st.text), chat.final_message (st.text of final_answer). chat.css is organized in numbered sections; conversation rules are section 6.",
+  "relevant_files": [
+    "src/athena/ui/chat.py",
+    "src/athena/ui/format.py",
+    "src/athena/ui/assets/chat.css",
+    "src/athena/ui/app.py",
+    "src/athena/ui/views/run.py",
+    "tests/unit/test_console_format.py",
+    "tests/integration/test_console.py",
+    "README.md"
+  ],
+  "directory_structure": "src/athena/ui/ (Streamlit console: app.py, chat.py, format.py, views/, assets/), tests/unit, tests/integration, tests/support, docs/, .scratch/ (git-ignored Playwright scripts)"
+}

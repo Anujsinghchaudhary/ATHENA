@@ -1,0 +1,26 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Confirm the baseline before any change: dependencies installed, lint baseline recorded, unit tests green, Compose stack healthy. The working tree has uncommitted user edits that must be left untouched.",
+  "status": "completed",
+  "steps": [
+    "Run `uv sync` in the repo root.",
+    "Run `uvx ruff@0.17.8 check src tests` and record the number of pre-existing errors (and their files) in this feature's findings. Do not fix them.",
+    "Run `uv run pytest tests/unit -q` and record the pass/fail counts in findings.",
+    "Run `docker compose ps` and confirm api, worker, ui, postgres, redis, chromadb and jaeger are healthy; if not, run `docker compose up -d --build --wait`.",
+    "Run `uv run pytest tests/integration/test_access.py -q` as an integration smoke check and record the result.",
+    "Do not modify any tracked file in this feature."
+  ],
+  "acceptance_criteria": [
+    "`uv run pytest tests/unit` passes (any pre-existing failures are recorded in findings with their test ids)",
+    "The ruff baseline error count is recorded in findings",
+    "The Compose stack reports all services healthy"
+  ],
+  "verification": [
+    "uv run pytest tests/unit -q",
+    "uvx ruff@0.17.8 check src tests",
+    "docker compose ps"
+  ],
+  "blocked_reason": null,
+  "findings": "Baseline at HEAD a3f8b61 with the user's uncommitted edits in place. uv sync: OK (125 packages resolved, nothing to install). RUFF BASELINE: `uvx ruff@0.17.8 check src tests` reports 20 pre-existing errors (exit 1); later features must keep it at 20 and add none. By file: src/athena/api.py:611,692,734 RUF100 (unused noqa BLE001); src/athena/auth/google.py:89 RUF100; src/athena/cleanup.py:92 RUF100; src/athena/ui/client.py:48 PYI034; src/athena/ui/connections_ui.py:163 SIM102; src/athena/ui/format.py:106 PLR1730; src/athena/ui/views/home.py:196 SIM102; src/athena/worker.py:109,139 RUF100; tests/support/fake_google.py:29 RUF100, :46 PYI034; tests/support/fake_provider.py:35 PYI034, :64,:74 RUF100; tests/support/stack.py:50 PLW1510; tests/unit/test_pins.py:31,32 FURB167; tests/unit/test_tools_and_safety.py:162 RUF100. UNIT TESTS: `uv run pytest tests/unit -q` -> 388 passed, 1 skipped (tests/unit/test_ui_launch.py:57, POSIX file modes, expected on Windows), 0 failed, ~17s. COMPOSE: `docker compose ps` shows api, worker, ui, postgres, redis, chromadb, jaeger all running (healthy); no rebuild needed. INTEGRATION SMOKE: `uv run pytest tests/integration/test_access.py -q` -> 13 passed in ~40s. No tracked files modified. Note: an untracked directory .agents/tasks/task-live-preview-panel/ appeared during this session (not created by FEAT-001; likely another concurrent agent); left untouched."
+}

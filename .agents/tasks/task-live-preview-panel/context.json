@@ -1,0 +1,25 @@
+{
+  "project_type": "ATHENA: LangGraph multi-agent incident-ops system (FastAPI + Celery + PostgreSQL + Redis + ChromaDB + Jaeger) with a Streamlit 1.69 console styled like ChatGPT",
+  "language": "Python 3.14",
+  "build_system": "uv for local tooling (.venv); Docker Compose stack (image athena:local, source baked into the image). After UI changes: docker compose up -d --build --wait ui",
+  "test_framework": "pytest. Unit tests in tests/unit (AppTest.from_function is used there for Streamlit rendering without a stack). Console integration tests use Streamlit AppTest in tests/integration/test_console.py and need the Compose stack.",
+  "build_command": "docker compose up -d --build --wait ui",
+  "test_command": "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest -p no:cacheprovider -q --timeout 300",
+  "verification_instructions": "1) Lint: uvx ruff@latest check src tests --select E,F,W,B,UP,I --ignore E501 --target-version py314. 2) Unit tests: .venv\\Scripts\\python.exe -m pytest tests/unit -q. 3) Full suite incl. integration (stack must be healthy: docker compose ps). 4) Browser check of the sandbox: Playwright is NOT a project dependency; use the already-installed browsers ad hoc via uv run --with playwright==1.66.1 python .scratch/<script>.py (scratch only, nothing added to pyproject).",
+  "snapshot_or_generated_files": "docs/screenshots/*.png are checked-in screenshots; not required to regenerate. tests/cassettes/llm/*.yaml are synthesized by tests/support/synthesize_cassettes.py; the replay matcher keys only on the first line of the system prompt, so a prompt change does not break replay.",
+  "setup_instructions": "Stack is already running. Use .venv\\Scripts\\python.exe directly.",
+  "environment_constraints": "Windows 11, PowerShell 5.1: no && chaining, set $env:PYTHONIOENCODING='utf-8'. The working tree holds UNCOMMITTED edits from earlier tasks and the user in README.md, docs/ui.md, src/athena/ui/*.py, views/run.py, assets/chat.css, graph/nodes.py and tests. Preserve them: targeted str_replace edits only, never git checkout/reset/stash on those files. Do not commit (same rule as task-chat-code-blocks). Do not touch .worktrees/.",
+  "contribution_requirements": "Conventional commits, but do NOT commit in this task (uncommitted user work is mixed into the same files). README mentions the test count in the checks table; update it if the total changes.",
+  "key_patterns": "Untrusted text rule (chat.py docstring): model text renders via st.text/st.code/st.json, never st.markdown/HTML. format.py and other pure helpers have no Streamlit import and are unit tested. Keyed containers emit st-key-<key> CSS classes targeted by chat.css. Streamlit 1.69 components.v1.html renders an iframe whose sandbox includes allow-same-origin + allow-scripts (frontend IFrameUtil), so untrusted HTML must go into a second, strict iframe inside it. In AppTest the component is at.get('iframe')[i].proto.srcdoc. The run page reruns as a whole when the watch() fragment sees new events (st.rerun), so anything rendered in the page body updates live.",
+  "relevant_files": [
+    "src/athena/ui/format.py",
+    "src/athena/ui/chat.py",
+    "src/athena/ui/views/run.py",
+    "src/athena/ui/assets/chat.css",
+    "src/athena/graph/prompts.py",
+    "docs/ui.md",
+    "docs/threat-model.md",
+    "README.md"
+  ],
+  "directory_structure": "src/athena/ui/ (Streamlit console: app.py, chat.py, format.py, views/, assets/), src/athena/graph/prompts.py (system prompts), tests/unit, tests/integration, tests/support, docs/, .scratch/ (git-ignored scripts)"
+}

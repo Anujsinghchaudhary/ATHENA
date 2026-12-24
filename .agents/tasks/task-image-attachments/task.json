@@ -1,0 +1,20 @@
+{
+  "task_id": "task-image-attachments",
+  "task_description": "Add support to insert and analyse images: requesters attach PNG/JPEG/WEBP/GIF images to a new run or a reply; the API validates and normalizes them (EXIF stripped, downscaled), stores them in PostgreSQL owner-scoped, and the agents see them through each provider's vision input; the console attaches images in the composer and reply bar and shows thumbnails.",
+  "status": "completed",
+  "feature_order": [
+    "FEAT-001",
+    "FEAT-002",
+    "FEAT-003"
+  ],
+  "blocked_reason": {
+    "retryable": false,
+    "detail": "Not blocking, recorded for the caller: no live provider keys, so no real model was recorded answering an image; image replay tests reuse the text-keyed recordings. Playwright is not a project dependency; the browser check runs ad hoc. Nothing committed (uncommitted user and earlier-task work is mixed into the same files)."
+  },
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "docker compose up -d --build --wait: all services healthy (exit 1 only because the one-shot migrate container exits 0). Lint: only the 2 pre-existing W292. Full suite: 746 passed, 1 skipped in 226 s (before the last thumbnail-width fix and lint wrap; after them unit + image integration 686 passed, 1 skipped and the run page tests pass). New: tests/unit/test_images.py, test_vision.py, test_vision_context.py, test_ui_attachments.py, tests/integration/test_images_api.py (9). Browser check passed."
+  }
+}

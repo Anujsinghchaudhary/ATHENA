@@ -1,0 +1,16 @@
+{
+  "task_id": "task-live-preview-panel",
+  "task_description": "Add a live preview panel beside the chat on the run page: when the agents' replies contain HTML/CSS/JS/SVG code, render it running in a locked-down sandbox next to the conversation; other languages are shown as code and never executed. The supervisor is told to answer build/demo requests with one self-contained html block.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": {
+    "retryable": false,
+    "detail": "Not blocking; recorded per the briefing: Playwright is not a project dependency and was not added (adding a dev dependency needs user confirmation). The browser sandbox checks therefore run ad hoc (uv run --with playwright==1.66.1 python .scratch/preview_sandbox_check.py, needs .scratch/preview_page.py served on :8503) and are not part of uv run pytest."
+  },
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "docker compose up -d --build --wait ui succeeded (after waiting out a concurrent session that was recreating containers); the ui image contains athena.ui.preview and preview_panel. Lint: only the 2 pre-existing W292 (api.py, graph/state.py). Unit: 539 passed, 1 skipped. Full suite: 595 passed, 1 skipped in 202 s. New tests: tests/unit/test_preview.py (50), tests/unit/test_preview_panel.py (10, AppTest incl. views/run.py with a fake API), tests/unit/test_prompts.py (3), one assertion in tests/integration/test_console.py; all were RED before the implementation. Browser (Chrome via ad hoc Playwright): script runs; opaque origin; parent DOM, storage, cookies, popups, top navigation, form posts, fetch, WebSocket, external images and cross-site self-navigation blocked; no request reached example.com; panel sticky and fully visible. Nothing committed (uncommitted user/earlier-task work is mixed into the same files, same rule as task-chat-code-blocks)."
+  }
+}

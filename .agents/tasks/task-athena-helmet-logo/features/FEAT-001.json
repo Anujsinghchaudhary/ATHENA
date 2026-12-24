@@ -1,0 +1,20 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Confirm the baseline: unit tests pass and the current brand SVGs and their consumers are as described in context.json.",
+  "status": "completed",
+  "steps": [
+    "Run .venv\\Scripts\\python.exe -m pytest tests/unit -q and record the pass count (and any pre-existing failures) in findings.",
+    "Read src/athena/ui/assets/mark.svg, src/athena/ui/assets/logo.svg and confirm their consumers in src/athena/ui/app.py (page_icon, st.logo), src/athena/ui/sign_in.py (_card, width=56) and src/athena/ui/chat.py (AGENT_AVATAR).",
+    "Confirm headless Chrome or Edge can screenshot a local HTML file (render the CURRENT mark.svg/logo.svg once into .scratch/logo/before-*.png) so later visual checks work."
+  ],
+  "acceptance_criteria": [
+    "Unit test baseline result recorded in findings",
+    "A before screenshot exists under .scratch/logo/ and the render command is recorded in findings"
+  ],
+  "verification": [
+    ".venv\\Scripts\\python.exe -m pytest tests/unit -q"
+  ],
+  "blocked_reason": null,
+  "findings": "Baseline: .venv\\Scripts\\python.exe -m pytest tests/unit -q -> 677 passed, 1 skipped (test_ui_launch.py:57 POSIX file modes), 4 Starlette deprecation warnings, ~21s. No pre-existing failures. Assets match context.json: mark.svg is 32x32 viewBox, indigo gradient rect rx=8 (#6370EE->#3C48C2, gradient id 'athena-bg'), owl eyes/brows, gold beak #F4C254; logo.svg is 132x32 viewBox with same mark (gradient id 'athena-logo-bg') plus <text x=42 y=22> 'ATHENA' fill #5A67E2, font-size 16.5, weight 650, letter-spacing 2.6. Both have role=img aria-label=ATHENA. Consumers confirmed: app.py:19 page_icon=mark.svg, app.py:24 st.logo(logo.svg, icon_image=mark.svg, size='large'), sign_in.py:12 st.image(mark.svg, width=56), chat.py:29 AGENT_AVATAR=mark.svg (also used by views/run.py:196 via chat.AGENT_AVATAR). Render harness: .scratch/logo/before.html (mark at 16/32/56/128 px, logo at 132 and 264 px, rows on #FFFFFF and #0F1117; img src uses relative ../../src/athena/ui/assets/*.svg). Render command (PowerShell, from repo root): $root=(Resolve-Path .).Path; $html='file:///'+($root -replace '\\\\','/')+'/.scratch/logo/before.html'; & 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' --headless --disable-gpu --hide-scrollbars --allow-file-access-from-files \"--screenshot=$root\\.scratch\\logo\\before-render.png\" --window-size=900,400 $html. Output .scratch/logo/before-render.png (900x400) rendered correctly, both rows visible, text legible on both backgrounds. Copy before.html to after.html for later checks. No commits made."
+}

@@ -1,0 +1,22 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Pure preview helpers in src/athena/ui/preview.py (no Streamlit import): extract previewable artifacts from model replies and build the sandboxed document that runs them.",
+  "status": "completed",
+  "steps": [
+    "TDD: write tests/unit/test_preview.py first and confirm it fails",
+    "PreviewArtifact frozen dataclass (kind web|code, language, source, title, message_index, too_large); PREVIEWABLE and MAX_PREVIEW_CHARS constants",
+    "extract_artifacts(text, message_index): reuse format.split_code_blocks/code_language; merge html with css/js of the same reply; lone svg/css/js wrapped in a minimal HTML page; other languages are code artifacts; skip unclosed fences and empty blocks; size cap",
+    "model_replies(detail, turns) and collect_artifacts(replies): only model text (specialist reports, answers, final answer), never the user's task or replies",
+    "build_sandbox_document(artifact): outer document without script, CSP meta, one iframe sandbox=allow-scripts referrerpolicy=no-referrer with the escaped srcdoc"
+  ],
+  "acceptance_criteria": [
+    "Extraction cases, sandbox attribute exactly allow-scripts, CSP with connect-src 'none', no <script> in the outer document, escaping payload adds no outer tags (checked with html.parser)",
+    "Tests fail before the implementation and pass after"
+  ],
+  "verification": [
+    "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest tests/unit/test_preview.py -p no:cacheprovider -q"
+  ],
+  "blocked_reason": null,
+  "findings": "RED confirmed (ImportError) before implementing. format.py: Segment gained closed: bool = field(default=True, compare=False) (False when the closing fence never arrived; compare=False keeps existing Segment equality tests valid) and split_code_blocks sets it; new fmt.last_report(events) replaces chat._last_report (chat.assistant_turn now calls fmt.last_report, behavior identical) so preview.model_replies shares it. preview.py: web artifact source = the runnable page (reply's css merged before the first </head>, else after the doctype, else prepended; js before the last </body>, else </html>, else appended; '</script' and '</style' inside merged code escaped as '<\\/script' / '<\\/style'); css/js merge into the FIRST html block of a reply; later html blocks are separate artifacts; untagged blocks starting with <!doctype html>/<html> are html and <svg are svg; titles from fixed strings / fmt.code_language labels. build_sandbox_document(artifact, reload=n) raises ValueError for code artifacts. tests/unit/test_preview.py: 50 cases."
+}

@@ -1,0 +1,20 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Confirm the baseline: lint and tests pass on the current working tree (which contains the user's uncommitted edits) before changing anything.",
+  "status": "completed",
+  "steps": [
+    "Run: uvx ruff@latest check src tests --select E,F,W,B,UP,I --ignore E501 --target-version py314 (no --fix) and record the result",
+    "Run: $env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest tests/unit -p no:cacheprovider -q",
+    "Run: docker compose ps, then the full suite $env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest -p no:cacheprovider -q --timeout 300",
+    "Record pass/fail counts and any pre-existing failures in findings. Do not modify any file."
+  ],
+  "acceptance_criteria": [
+    "Baseline lint and test results (counts, any pre-existing failures) are recorded in findings"
+  ],
+  "verification": [
+    ".venv\\Scripts\\python.exe -m pytest -p no:cacheprovider -q --timeout 300"
+  ],
+  "blocked_reason": null,
+  "findings": "LINT: ruff reports 2 PRE-EXISTING errors, both W292 (no newline at end of file) in committed, unmodified files: src/athena/api.py:663 and src/athena/graph/state.py:110. No lint errors in the user's edited files or in src/athena/ui. Not fixed (out of scope, no file modifications in FEAT-001); later features should judge lint by 'no new errors' or the caller can decide whether to add the two trailing newlines. UNIT: tests/unit -> 244 passed, 1 skipped (test_ui_launch.py:57 POSIX file modes, expected on Windows) in 16.6s. FULL SUITE: first run 294 passed, 1 failed, 1 skipped; the failure was tests/integration/test_crash_resume.py::test_killed_worker_resumes_from_last_checkpoint_without_repeating_tools with 'Error response from daemon: No such container' from tests/support/stack.py:61, caused by the Compose stack being recreated concurrently by something outside this agent (containers showed fresh uptimes mid-run). That test passed alone (1 passed, 50.9s) and a second full run was clean: 295 passed, 1 skipped in 193s. Baseline total = 296 tests (295 pass + 1 skip). Note: test_crash_resume kills/restarts the worker, so avoid running docker compose up/--build in parallel with the full suite."
+}

@@ -1,0 +1,24 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Confirm a green baseline before changes: dependencies installed, lint and unit tests pass, the running Compose stack answers. Record any pre-existing failures (the working tree has uncommitted user edits) so later features are not blamed for them.",
+  "status": "completed",
+  "steps": [
+    "Run `uv sync` in the repo root.",
+    "Run `uv run ruff check src tests` and note the result.",
+    "Run `uv run pytest tests/unit -q` and note pass/fail counts.",
+    "Check the stack with `docker compose ps`; if it is not healthy run `docker compose up -d --build --wait`.",
+    "Run `uv run pytest tests/integration/test_console.py tests/integration/test_connections_api.py -q` and note results.",
+    "Write the baseline results (counts and names of any failing tests with a one-line reason) into this feature's `findings`. Do not fix pre-existing failures caused by the user's uncommitted edits; just record them."
+  ],
+  "acceptance_criteria": [
+    "findings lists the ruff result, unit test counts, and integration test counts for test_console.py and test_connections_api.py",
+    "No source files are modified by this feature"
+  ],
+  "verification": [
+    "uv run pytest tests/unit -q",
+    "git status --short shows only the pre-existing user changes"
+  ],
+  "blocked_reason": null,
+  "findings": "Baseline (no source changes). uv sync: OK, 124 packages, nothing to install. RUFF: not a project dependency, so `uv run ruff` fails with 'program not found'. Use `uvx ruff@0.17.8 check src tests` instead (0.17.8 matches .ruff_cache). It reports 20 PRE-EXISTING errors: RUF100 unused noqa (api.py:536,617,659; auth/google.py:89; cleanup.py:92; worker.py:109,139; tests/support/fake_google.py:29; tests/support/fake_provider.py:64,74; tests/unit/test_tools_and_safety.py:162), PYI034 (ui/client.py:48, tests/support/fake_google.py:46, tests/support/fake_provider.py:35), SIM102 (ui/connections_ui.py:163, ui/views/home.py:115), PLR1730 (ui/format.py:105), PLW1510 (tests/support/stack.py:50), FURB167 (tests/unit/test_pins.py:31,32). Later features should add no NEW ruff errors; compare against this list. Some of these are in files the plan touches (home.py:115, format.py:105, client.py:48). They were there before this task. UNIT: `uv run pytest tests/unit -q` gives 244 passed, 1 skipped (test_ui_launch.py:57 POSIX file modes, Windows only), ~15s. STACK: all services healthy. While I checked, the api/ui/worker containers were recreated by something outside this session (possibly another agent or worktree run), and `docker compose up -d --wait` briefly printed 'No such container'. It settled healthy about 15s later. If a later rebuild fails like this, re-run `docker compose ps -a` after a short wait. INTEGRATION: `uv run pytest tests/integration/test_console.py tests/integration/test_connections_api.py -q` gives 30 passed, 0 failed (~91s). The user's uncommitted edits cause no failures. git status after the check shows only the pre-existing user changes plus the untracked .agents task dirs."
+}

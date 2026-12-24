@@ -1,0 +1,13 @@
+{
+  "task_id": "task-chat-code-blocks",
+  "task_description": "Show fenced code in chat model output as deep ambient black code cards like the reference image: language badge + name header, clear copy-entire-code button, syntax highlighting.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002"],
+  "blocked_reason": null,
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "ui service rebuilt and healthy. Unit tests: 373 passed, 1 skipped. Lint: only the 2 pre-existing W292 errors in files outside this task. Integration: test_console.py and test_tracing_and_ledger.py 20 passed on a stable stack; one full-suite run had a connection failure while a concurrent session restarted the api container. New tests (test_chat_code_blocks.py, code block cases in test_console_format.py) exercise split_code_blocks, code_language, chat.model_text and the CSS rules and failed before the implementation. Dark screenshot .scratch/chat/dark-code-card.png matches the reference."
+  }
+}

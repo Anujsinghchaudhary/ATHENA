@@ -1,0 +1,14 @@
+{
+  "task_id": "task-model-picker-effort",
+  "task_description": "Model picker in the New run composer with company logos, green (free) / blue (paid) marking and an Auto mode that picks the most efficient free model; plus a reasoning-effort dropdown that lists efforts for models that support it and shows 'Not available' otherwise. Backend adds tier/company/reasoning_efforts to GET /models, model_ref 'auto' and reasoning_effort to POST /runs, and passes effort to the adapters.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002", "FEAT-003"],
+  "blocked_reason": null,
+  "review": "v1 NEEDS_CHANGES (6 issues fixed), v2 APPROVED (2026-12-24-180114-review.md). Open minor items: Auto with spent quota and no other free model answers 422 instead of 429; no API-level tests for quota-aware Auto.",
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "Unit: 384 passed, 1 skipped (orchestrator rerun). Full suite per coder after docker compose up -d --build: 438 passed, 1 skipped. Ruff: same 20 pre-existing errors, none added. New tests cover capabilities rules, adapter request bodies with per-run effort, logo CSS selectors matching picker keys, and AppTest console flows for Auto and effort submission."
+  }
+}

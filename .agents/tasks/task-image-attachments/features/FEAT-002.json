@@ -1,0 +1,21 @@
+{
+  "id": "FEAT-002",
+  "type": "feat",
+  "description": "Vision: per-model vision capability, provider-neutral image parts mapped per adapter, graph state with attachment references only, a context budget with placeholders, the worker's image loader and prompt guidance for analysing images safely.",
+  "status": "completed",
+  "steps": [
+    "TDD: tests for supports_vision, adapter payloads, the content budget and no bytes in state",
+    "capabilities.supports_vision(family, provider, model); vision flag in GET /models",
+    "Message.images (ImageRef) and CompletionRequest.images (ImageData); adapters map them (OpenAI input_image, Anthropic image block, Chat Completions image_url)",
+    "nodes: image context helper (latest ATHENA_IMAGE_MAX_IN_CONTEXT images, placeholders), GraphDeps image loader and vision lookup; runner passes references into the state",
+    "prompts: image analysis and untrusted-image-text rules; cassette recording scrubs base64 image data"
+  ],
+  "acceptance_criteria": [
+    "Payload shapes per adapter; images only in user messages; budget placeholders; non-vision placeholder; checkpoints carry no image bytes"
+  ],
+  "verification": [
+    "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest tests/unit -p no:cacheprovider -q"
+  ],
+  "blocked_reason": null,
+  "findings": "RED confirmed (collection error) for tests/unit/test_vision.py (40 cases) and test_vision_context.py (18). Message.images: list[ImageRef] | None (None so exclude_none dumps of old messages are unchanged); CompletionRequest.images: dict[id, ImageData] built per call by athena.graph.vision.prepare_images. Placeholder IMAGE_UNAVAILABLE lives in athena.models so adapters do not import the graph. Specialists get the requester's latest images on the delegation message. GraphDeps.images/vision_for default to None (fakes keep working); Runtime.supports_vision resolves the run's model ref. llm_call audit events gain an images count. Prompts: IMAGE_GUIDANCE in all three agents plus an untrusted-image-text security rule; first lines unchanged, preview-panel guidance kept. Cassettes: not re-recorded and not changed. Requests without images are byte-identical, and the matcher reads only text parts, so the existing recordings stay valid. before_record_request now also replaces image base64 with sha256 digests (scrub_images). The vision capability table only says yes for documented vision models; chat_completions connections use id patterns instead of a per-connection setting."
+}

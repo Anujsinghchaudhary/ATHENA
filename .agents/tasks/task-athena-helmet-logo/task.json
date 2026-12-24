@@ -1,0 +1,13 @@
+{
+  "task_id": "task-athena-helmet-logo",
+  "task_description": "Design and implement a new ATHENA logo (mark.svg icon and logo.svg wordmark) based on the user's reference photo of a helmeted marble Athena statue, replacing the indigo owl.",
+  "status": "completed",
+  "feature_order": ["FEAT-001", "FEAT-002"],
+  "blocked_reason": null,
+  "verification": {
+    "build": "pass",
+    "tests": "pass",
+    "test_quality": "pass",
+    "summary": "688 passed, 1 skipped (baseline 677 + 11 new in tests/unit/test_brand_assets.py). Tests parse both SVGs and check viewBox, aria, no active content/external refs, no text in mark, ATHENA in logo, owl colors gone, distinct ids, size; the owl-colors test fails on the old files. Commit 230a770 contains only mark.svg, logo.svg and the test. Render .scratch/logo/after-render2.png inspected."
+  }
+}

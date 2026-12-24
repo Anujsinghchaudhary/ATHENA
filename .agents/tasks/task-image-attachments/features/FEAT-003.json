@@ -1,0 +1,23 @@
+{
+  "id": "FEAT-003",
+  "type": "feat",
+  "description": "Console and docs: attach images in the home composer and the reply bar, thumbnails under user messages, provider notice, and documentation (design, ui, threat model, README).",
+  "status": "completed",
+  "steps": [
+    "TDD: tests/unit/test_ui_attachments.py for build_submission",
+    "ui/attachments.py build_submission (text only, files only with default text, both; count and size checks)",
+    "chat_input accept_file=multiple with file_type on composer and reply; disabled for non-vision models with a caption",
+    "client.py sends images and fetches attachments; chat.py thumbnails (cached per user), filenames as plain text",
+    "Docs: design.md, ui.md, threat-model.md, README env vars"
+  ],
+  "acceptance_criteria": [
+    "Composer and reply accept images; thumbnails render; non-vision models disable attaching",
+    "Docs describe the data flow and the threats"
+  ],
+  "verification": [
+    "$env:PYTHONIOENCODING='utf-8'; .venv\\Scripts\\python.exe -m pytest tests/unit -p no:cacheprovider -q",
+    "Ad hoc Playwright check of attaching an image and seeing the thumbnail"
+  ],
+  "blocked_reason": null,
+  "findings": "RED confirmed (collection error) for tests/unit/test_ui_attachments.py (14 cases incl. AppTest of run.py). Streamlit 1.69 chat_input supports accept_file='multiple', file_type and max_upload_size (MB). The run detail gains image_input {vision, max_per_message, max_bytes} and /config gains image limits, so the run page needs no extra API call (the existing FakeApi in test_preview_panel keeps working). While a run waits for review the reply box takes text only (the typed-reply path stores text in PENDING_REPLIES). Thumbnails use st.image(width='stretch') in a 220 px column: with width=220 Streamlit served a 220 px copy, so fullscreen was blurry. AppTest element type for st.image is 'image'. Browser check (ad hoc, .scratch/image_attach_check.py with uv run --with playwright==1.66.1, Chrome): composer shows the provider notice, attaching error_dialog.png and sending opens the run page with a 220x73 thumbnail whose natural size is 480x160 and the filename as text. The run itself fails in replay mode because the text is unrecorded, which is expected."
+}
